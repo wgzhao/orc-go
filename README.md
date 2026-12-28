@@ -150,6 +150,10 @@ go test -race ./...
 CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build ./...
 ```
 
+## Credits
+
+This project was originally forked from `github.com/scritchley/orc`, created by Simon Critchley. Because the upstream repository has been inactive for several years, this repository has detached from the fork network and is maintained independently going forward.
+
 ## License
 
 MIT License. See [LICENSE](LICENSE) for details.
