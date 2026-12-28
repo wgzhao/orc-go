@@ -4,7 +4,7 @@
 [![Go Reference](https://pkg.go.dev/badge/github.com/wgzhao/orc-go.svg)](https://pkg.go.dev/github.com/wgzhao/orc-go)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-Pure Go reader and writer for the [Apache ORC](https://orc.apache.org/) columnar file format, forked from `github.com/scritchley/orc`.
+Pure Go reader, writer, and CLI tools for the [Apache ORC](https://orc.apache.org/) columnar file format.
 
 ## Highlights
 
