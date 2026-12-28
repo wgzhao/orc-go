@@ -4,7 +4,7 @@
 [![Go Reference](https://pkg.go.dev/badge/github.com/wgzhao/orc-go.svg)](https://pkg.go.dev/github.com/wgzhao/orc-go)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-Pure Go reader and writer for the [Apache ORC](https://orc.apache.org/) columnar file format, forked from `github.com/scritchley/orc`.
+Pure Go reader, writer, and CLI tools for the [Apache ORC](https://orc.apache.org/) columnar file format.
 
 ## Highlights
 
@@ -125,6 +125,22 @@ func main() {
 	}
 }
 ```
+
+## CLI Tool (`orc-tools`)
+
+A pure-Go port modeled after the official Apache ORC Java Tools is provided under `tools/orc-tools`:
+
+- `meta` — print file metadata, schema, compression, stripes, and statistics (`-r` JSON, `-v` stripe statistics)
+- `data` — print rows as JSON Lines (default) or CSV (`-f csv --header -S ','`, `-n`, `-c`)
+- `count` — recursively find `*.orc` files and print row counts (`-v` per file)
+- `scan` — read files for integrity checking and benchmarking (`-s` schema, `-v` continue on error, `-c`)
+- `sizes` — report on-disk byte size and share per column (`--json`)
+- `json-schema` — infer ORC schema from JSON documents (`-p` pretty, `-f` flat, `-t` Hive DDL)
+- `convert` — convert CSV, JSON/JSONL, or ORC files into an ORC file (`-o`, `--schema`, `--compress`, `-S`, `--header`)
+- `merge` — merge multiple same-schema ORC files into one (`-o`, `--compress`)
+- `version` — print the `orc-tools` version
+
+Prebuilt static binaries (`darwin/arm64`, `linux/amd64`, `linux/arm64`, `windows/amd64`) and `checksums.txt` are attached to each tagged GitHub Release.
 
 ## Development & Testing
 
