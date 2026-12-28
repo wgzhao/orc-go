@@ -5,16 +5,24 @@ on:
     branches:
       - master
       - main
-    paths-ignore:
-      - '**.md'
-      - 'LICENSE'
+    paths:
+      - '**.go'
+      - 'go.mod'
+      - 'go.sum'
+      - 'Makefile'
+      - 'examples/**'
+      - '.github/workflows/ci.yml'
   pull_request:
     branches:
       - master
       - main
-    paths-ignore:
-      - '**.md'
-      - 'LICENSE'
+    paths:
+      - '**.go'
+      - 'go.mod'
+      - 'go.sum'
+      - 'Makefile'
+      - 'examples/**'
+      - '.github/workflows/ci.yml'
 
 permissions:
   contents: read
