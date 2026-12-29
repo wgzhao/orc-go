@@ -198,7 +198,11 @@ func (i *IntegerStatistics) addSum(delta int64) {
 }
 
 func (i *IntegerStatistics) Merge(other ColumnStatistics) {
-	if is, ok := other.(*IntegerStatistics); ok {
+	is, ok := other.(*IntegerStatistics)
+	if !ok || is == nil || is.ColumnStatistics == nil {
+		return
+	}
+	if is.IntStatistics != nil {
 		if is.IntStatistics.Maximum != nil && (i.IntStatistics.Maximum == nil || *is.IntStatistics.Maximum > *i.IntStatistics.Maximum) {
 			v := *is.IntStatistics.Maximum
 			i.IntStatistics.Maximum = &v
@@ -208,14 +212,14 @@ func (i *IntegerStatistics) Merge(other ColumnStatistics) {
 			i.IntStatistics.Minimum = &v
 			i.minSet = true
 		}
-		if is.sumOverflow || is.IntStatistics.Sum == nil {
+		if is.sumOverflow || (is.IntStatistics.Sum == nil && is.GetNumberOfValues() > 0) {
 			i.sumOverflow = true
 			i.IntStatistics.Sum = nil
-		} else {
+		} else if is.IntStatistics.Sum != nil {
 			i.addSum(*is.IntStatistics.Sum)
 		}
-		i.BaseStatistics.Merge(is.BaseStatistics)
 	}
+	i.BaseStatistics.Merge(is.BaseStatistics)
 }
 
 func (i *IntegerStatistics) AddInt64(val int64) {

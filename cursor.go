@@ -28,6 +28,9 @@ type Cursor struct {
 // Select determines the columns that will be read from the ORC file.
 // Only streams for the selected columns will be loaded into memory.
 func (c *Cursor) Select(fields ...string) *Cursor {
+	if c.err == c.selectErr {
+		c.err = nil
+	}
 	c.selectErr = nil
 	var columns []*TypeDescription
 	var included []int

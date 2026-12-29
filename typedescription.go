@@ -2,8 +2,8 @@ package orc
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
-	"strconv"
 	"strings"
 	"sync"
 	"unicode"
@@ -637,7 +637,8 @@ func (t *TypeDescription) printJSONToBuffer(prefix string, buf *bytes.Buffer, in
 	case CategoryStruct.name:
 		buf.WriteString(", \"fields\": {")
 		for i, child := range t.children {
-			child.printJSONToBuffer(strconv.Quote(t.fieldNames[i])+": ", buf, indent)
+			quoted, _ := json.Marshal(t.fieldNames[i])
+			child.printJSONToBuffer(string(quoted)+": ", buf, indent)
 			if i != len(t.children)-1 {
 				buf.WriteString(`,`)
 			}

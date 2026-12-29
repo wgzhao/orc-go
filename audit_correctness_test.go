@@ -200,10 +200,10 @@ func TestParseSchemaArrayMapParentAndSyntax(t *testing.T) {
 		t.Fatal("expected error for multi-level GetField on array column")
 	}
 
-	// ToJSON must produce valid JSON even with special characters in field names.
+	// ToJSON must produce valid JSON even with quotes, backslashes, and control characters.
 	tricky, err := NewTypeDescription(
 		SetCategory(CategoryStruct),
-		AddField(`col"with\quote`, SetCategory(CategoryInt)),
+		AddField("col\"with\\quote\x00\a\v", SetCategory(CategoryInt)),
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -326,6 +326,18 @@ func TestCursorSelectErrorNotSwallowed(t *testing.T) {
 	if c.Err() == nil {
 		t.Fatal("expected c.Err() to remain non-nil after SelectStripe/Stripes")
 	}
+
+	// Re-selecting a valid column must clear the prior select error and allow reading.
+	c.Select("id")
+	if c.Err() != nil {
+		t.Fatalf("expected Select(\"id\") to clear prior select error, got %v", c.Err())
+	}
+	if !c.Stripes() || !c.Next() {
+		t.Fatalf("expected to read row after re-selecting valid column, err=%v", c.Err())
+	}
+	if got := c.Row()[0].(int64); got != 42 {
+		t.Fatalf("row[0] = %d, want 42", got)
+	}
 }
 
 func TestIntegerStatisticsSumOverflow(t *testing.T) {
@@ -372,6 +384,17 @@ func TestIntegerStatisticsSumOverflow(t *testing.T) {
 		if c.IntStatistics.Sum != nil {
 			t.Fatalf("expected propagated Sum to be nil, got %d", *c.IntStatistics.Sum)
 		}
+
+		// Merging an empty stats with Sum == nil and NumberOfValues == 0 must NOT poison existing Sum.
+		d := NewIntegerStatistics()
+		d.AddInt64(42)
+		empty := NewIntegerStatistics()
+		empty.IntStatistics.Sum = nil
+		d.Merge(empty)
+		d.Merge(&IntegerStatistics{})
+		if d.IntStatistics.Sum == nil || *d.IntStatistics.Sum != 42 {
+			t.Fatalf("merging empty stats poisoned Sum: got %v, want 42", d.IntStatistics.Sum)
+		}
 	})
 }
 
@@ -415,5 +438,52 @@ func TestRunLengthIntegerReaderV2DeltaCorruptZeroLength(t *testing.T) {
 	}
 	if !errors.Is(r.Err(), ErrCorrupt) {
 		t.Fatalf("expected ErrCorrupt for fb!=0 and l==0 delta stream, got %v", r.Err())
+	}
+}
+
+func TestWriteBatchRangeAndComplexValidation(t *testing.T) {
+	schema, err := ParseSchema("struct<s:smallint,arr:array<int>>")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	w, err := NewWriter(&buf, SetSchema(schema))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Out-of-range smallint must fail upfront without mutating writer.
+	if err := w.WriteBatch(2, []ColumnData{
+		{Ints: []int64{10, 40000}},
+		{Values: []interface{}{[]int32{1}, []int32{2}}},
+	}); err == nil {
+		t.Fatal("expected out-of-range smallint error in WriteBatch")
+	}
+
+	// Invalid element type inside complex array<int> must fail upfront without mutating column 0.
+	if err := w.WriteBatch(2, []ColumnData{
+		{Ints: []int64{10, 20}},
+		{Values: []interface{}{[]int32{1}, []interface{}{int32(2), "bad"}}},
+	}); err == nil {
+		t.Fatal("expected invalid array element type error in WriteBatch")
+	}
+
+	// Valid batch after both rejections must write cleanly.
+	if err := w.WriteBatch(1, []ColumnData{
+		{Ints: []int64{7}},
+		{Values: []interface{}{[]int32{100, 200}}},
+	}); err != nil {
+		t.Fatalf("valid WriteBatch failed: %v", err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	r, err := NewReader(bytes.NewReader(buf.Bytes()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.NumRows() != 1 {
+		t.Fatalf("NumRows = %d, want 1", r.NumRows())
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"math"
+	"reflect"
 	"time"
 )
 
@@ -107,7 +108,31 @@ func validateColumnBatch(tw TreeWriter, numRows int, col *ColumnData) error {
 		return fmt.Errorf("Valid slice length %d < numRows %d", len(col.Valid), numRows)
 	}
 	switch w := tw.(type) {
-	case *IntegerTreeWriter, *ByteTreeWriter:
+	case *IntegerTreeWriter:
+		if len(col.Ints) < numRows {
+			return fmt.Errorf("Ints slice length %d < numRows %d", len(col.Ints), numRows)
+		}
+		switch w.category {
+		case CategoryShort:
+			for row := 0; row < numRows; row++ {
+				if isNullAt(col.Valid, row) {
+					continue
+				}
+				if v := col.Ints[row]; v < math.MinInt16 || v > math.MaxInt16 {
+					return fmt.Errorf("value %d out of range for smallint column at row %d", v, row)
+				}
+			}
+		case CategoryInt:
+			for row := 0; row < numRows; row++ {
+				if isNullAt(col.Valid, row) {
+					continue
+				}
+				if v := col.Ints[row]; v < math.MinInt32 || v > math.MaxInt32 {
+					return fmt.Errorf("value %d out of range for int column at row %d", v, row)
+				}
+			}
+		}
+	case *ByteTreeWriter:
 		if len(col.Ints) < numRows {
 			return fmt.Errorf("Ints slice length %d < numRows %d", len(col.Ints), numRows)
 		}
@@ -175,6 +200,182 @@ func validateColumnBatch(tw TreeWriter, numRows int, col *ColumnData) error {
 		if len(col.Values) < numRows {
 			return fmt.Errorf("Values slice length %d < numRows %d for %T", len(col.Values), numRows, tw)
 		}
+		for row := 0; row < numRows; row++ {
+			if isNullAt(col.Valid, row) {
+				continue
+			}
+			if err := validateTreeWriterValue(tw, col.Values[row]); err != nil {
+				return fmt.Errorf("row %d: %w", row, err)
+			}
+		}
+	}
+	return nil
+}
+
+func validateTreeWriterValue(tw TreeWriter, value interface{}) error {
+	if value == nil {
+		return nil
+	}
+	switch w := tw.(type) {
+	case *IntegerTreeWriter:
+		var val int64
+		switch t := value.(type) {
+		case int8:
+			val = int64(t)
+		case int16:
+			val = int64(t)
+		case int32:
+			val = int64(t)
+		case int64:
+			val = t
+		case int:
+			val = int64(t)
+		default:
+			return fmt.Errorf("cannot write %T to integer column type", t)
+		}
+		switch w.category {
+		case CategoryShort:
+			if val < math.MinInt16 || val > math.MaxInt16 {
+				return fmt.Errorf("value %d out of range for smallint column", val)
+			}
+		case CategoryInt:
+			if val < math.MinInt32 || val > math.MaxInt32 {
+				return fmt.Errorf("value %d out of range for int column", val)
+			}
+		}
+	case *ByteTreeWriter:
+		switch value.(type) {
+		case byte, int8:
+		default:
+			return fmt.Errorf("expected byte, int8 or nil value, received: %T", value)
+		}
+	case *BooleanTreeWriter:
+		if _, ok := value.(bool); !ok {
+			return fmt.Errorf("expected bool or nil value, received %T", value)
+		}
+	case *FloatTreeWriter:
+		if w.bytesPerValue == 8 {
+			switch value.(type) {
+			case float64, Double:
+			default:
+				return fmt.Errorf("expected float64 value, received: %T", value)
+			}
+		} else {
+			switch value.(type) {
+			case float32, Float:
+			default:
+				return fmt.Errorf("expected float32 value, received: %T", value)
+			}
+		}
+	case *StringTreeWriter:
+		if _, ok := value.(string); !ok {
+			return fmt.Errorf("expected string value, received: %T", value)
+		}
+	case *BinaryTreeWriter:
+		if _, ok := value.([]byte); !ok {
+			return fmt.Errorf("expected []byte or nil value, received: %T", value)
+		}
+	case *TimestampTreeWriter:
+		if _, ok := value.(time.Time); !ok {
+			return fmt.Errorf("cannot write %T to Timestamp column type", value)
+		}
+	case *DateTreeWriter:
+		switch value.(type) {
+		case time.Time, Date:
+		default:
+			return fmt.Errorf("cannot write %T to Date column type", value)
+		}
+	case *DecimalTreeWriter:
+		switch v := value.(type) {
+		case Decimal:
+			return w.validateDecimal(v)
+		case *Decimal:
+			if v == nil {
+				return nil
+			}
+			return w.validateDecimal(*v)
+		default:
+			return fmt.Errorf("expected Decimal, *Decimal or nil value, received: %T", value)
+		}
+	case *ListTreeWriter:
+		if reflect.TypeOf(value).Kind() != reflect.Slice {
+			return fmt.Errorf("expected slice, received: %T", value)
+		}
+		s := reflect.ValueOf(value)
+		for i := 0; i < s.Len(); i++ {
+			if err := validateTreeWriterValue(w.child, s.Index(i).Interface()); err != nil {
+				return err
+			}
+		}
+	case *MapTreeWriter:
+		if entries, ok := value.([]MapEntry); ok {
+			for _, entry := range entries {
+				if err := validateTreeWriterValue(w.keys, entry.Key); err != nil {
+					return err
+				}
+				if err := validateTreeWriterValue(w.values, entry.Value); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+		if reflect.TypeOf(value).Kind() != reflect.Map {
+			return fmt.Errorf("received type: %T not compatible with map column type", value)
+		}
+		mm := reflect.ValueOf(value)
+		for _, k := range mm.MapKeys() {
+			if err := validateTreeWriterValue(w.keys, k.Interface()); err != nil {
+				return err
+			}
+			if err := validateTreeWriterValue(w.values, mm.MapIndex(k).Interface()); err != nil {
+				return err
+			}
+		}
+	case *StructTreeWriter:
+		var values []interface{}
+		switch v := value.(type) {
+		case []interface{}:
+			values = v
+		case Struct:
+			var err error
+			values, err = w.structValues(v)
+			if err != nil {
+				return err
+			}
+		case map[string]interface{}:
+			var err error
+			values, err = w.structValues(v)
+			if err != nil {
+				return err
+			}
+		default:
+			return fmt.Errorf("wrong type for struct column, expected []interface{}, Struct or map[string]interface{}, got: %T", value)
+		}
+		if len(values) != len(w.children) {
+			return fmt.Errorf("wrong number of values, expected: %v, got: %v", len(w.children), len(values))
+		}
+		for i, child := range w.children {
+			if err := validateTreeWriterValue(child, values[i]); err != nil {
+				return err
+			}
+		}
+	case *UnionTreeWriter:
+		var u UnionValue
+		switch v := value.(type) {
+		case UnionValue:
+			u = v
+		case *UnionValue:
+			if v == nil {
+				return nil
+			}
+			u = *v
+		default:
+			return fmt.Errorf("cannot write %T to unionvalue column type", value)
+		}
+		if u.Tag < 0 || u.Tag >= len(w.children) {
+			return fmt.Errorf("invalid tag: %v", u.Tag)
+		}
+		return validateTreeWriterValue(w.children[u.Tag], u.Value)
 	}
 	return nil
 }
