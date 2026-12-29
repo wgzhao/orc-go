@@ -2,11 +2,16 @@ package orc
 
 import (
 	"math"
+	"math/big"
 	"sort"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/wgzhao/orc-go/proto"
 )
+
+const maxStringStatLength = 1024
 
 type statisticsMap map[int]ColumnStatistics
 
@@ -14,12 +19,20 @@ func NewColumnStatistics(category Category) ColumnStatistics {
 	switch category {
 	case CategoryByte, CategoryShort, CategoryInt, CategoryLong:
 		return NewIntegerStatistics()
+	case CategoryFloat, CategoryDouble:
+		return NewDoubleStatistics()
 	case CategoryString, CategoryVarchar, CategoryChar:
 		return NewStringStatistics()
 	case CategoryBoolean:
 		return NewBucketStatistics()
 	case CategoryTimestamp:
 		return NewTimestampStatistics()
+	case CategoryDate:
+		return NewDateStatistics()
+	case CategoryDecimal:
+		return NewDecimalStatistics()
+	case CategoryBinary:
+		return NewBinaryStatistics()
 	default:
 		return NewBaseStatistics()
 	}
@@ -133,6 +146,10 @@ func baseStatisticsOf(other ColumnStatistics) (BaseStatistics, bool) {
 		if o != nil {
 			return o.BaseStatistics, true
 		}
+	case *DoubleStatistics:
+		if o != nil {
+			return o.BaseStatistics, true
+		}
 	case *StringStatistics:
 		if o != nil {
 			return o.BaseStatistics, true
@@ -142,6 +159,18 @@ func baseStatisticsOf(other ColumnStatistics) (BaseStatistics, bool) {
 			return o.BaseStatistics, true
 		}
 	case *TimestampStatistics:
+		if o != nil {
+			return o.BaseStatistics, true
+		}
+	case *DateStatistics:
+		if o != nil {
+			return o.BaseStatistics, true
+		}
+	case *DecimalStatistics:
+		if o != nil {
+			return o.BaseStatistics, true
+		}
+	case *BinaryStatistics:
 		if o != nil {
 			return o.BaseStatistics, true
 		}
@@ -305,9 +334,130 @@ func NewIntegerStatistics() *IntegerStatistics {
 	}
 }
 
+// DoubleStatistics tracks min, max, and sum for float and double columns.
+// Per the Apache ORC specification, NaN values do not update min/max and
+// invalidate sum; non-finite sums (NaN or ±Inf) clear Sum to nil.
+type DoubleStatistics struct {
+	BaseStatistics
+	sumInvalid bool
+}
+
+func NewDoubleStatistics() *DoubleStatistics {
+	base := NewBaseStatistics()
+	base.DoubleStatistics = &proto.DoubleStatistics{}
+	return &DoubleStatistics{
+		BaseStatistics: base,
+	}
+}
+
+func (d *DoubleStatistics) addSum(delta float64) {
+	if d.sumInvalid {
+		return
+	}
+	if math.IsNaN(delta) || math.IsInf(delta, 0) {
+		d.sumInvalid = true
+		d.DoubleStatistics.Sum = nil
+		return
+	}
+	if d.DoubleStatistics.Sum == nil {
+		if d.GetNumberOfValues() > 0 {
+			d.sumInvalid = true
+			return
+		}
+		v := delta
+		d.DoubleStatistics.Sum = &v
+		return
+	}
+	sum := *d.DoubleStatistics.Sum + delta
+	if math.IsNaN(sum) || math.IsInf(sum, 0) {
+		d.sumInvalid = true
+		d.DoubleStatistics.Sum = nil
+		return
+	}
+	*d.DoubleStatistics.Sum = sum
+}
+
+func (d *DoubleStatistics) AddFloat64(val float64) {
+	if math.IsNaN(val) {
+		d.sumInvalid = true
+		d.DoubleStatistics.Sum = nil
+		d.recordPresent(true)
+		return
+	}
+	if d.DoubleStatistics.Maximum == nil || val > *d.DoubleStatistics.Maximum {
+		v := val
+		d.DoubleStatistics.Maximum = &v
+	}
+	if d.DoubleStatistics.Minimum == nil || val < *d.DoubleStatistics.Minimum {
+		v := val
+		d.DoubleStatistics.Minimum = &v
+	}
+	d.addSum(val)
+	d.recordPresent(true)
+}
+
+func (d *DoubleStatistics) Add(value interface{}) {
+	switch v := value.(type) {
+	case float64:
+		d.AddFloat64(v)
+	case float32:
+		d.AddFloat64(float64(v))
+	case Double:
+		d.AddFloat64(float64(v))
+	case Float:
+		d.AddFloat64(float64(v))
+	default:
+		d.BaseStatistics.Add(value)
+	}
+}
+
+func (d *DoubleStatistics) Merge(other ColumnStatistics) {
+	if d == nil || d.ColumnStatistics == nil || d.DoubleStatistics == nil {
+		return
+	}
+	od, ok := other.(*DoubleStatistics)
+	if !ok || od == nil || od.ColumnStatistics == nil {
+		return
+	}
+	if od.DoubleStatistics != nil {
+		if od.DoubleStatistics.Maximum != nil && !math.IsNaN(*od.DoubleStatistics.Maximum) {
+			if d.DoubleStatistics.Maximum == nil || *od.DoubleStatistics.Maximum > *d.DoubleStatistics.Maximum {
+				v := *od.DoubleStatistics.Maximum
+				d.DoubleStatistics.Maximum = &v
+			}
+		}
+		if od.DoubleStatistics.Minimum != nil && !math.IsNaN(*od.DoubleStatistics.Minimum) {
+			if d.DoubleStatistics.Minimum == nil || *od.DoubleStatistics.Minimum < *d.DoubleStatistics.Minimum {
+				v := *od.DoubleStatistics.Minimum
+				d.DoubleStatistics.Minimum = &v
+			}
+		}
+		if od.sumInvalid || (od.DoubleStatistics.Sum == nil && od.GetNumberOfValues() > 0) {
+			d.sumInvalid = true
+			d.DoubleStatistics.Sum = nil
+		} else if od.DoubleStatistics.Sum != nil {
+			d.addSum(*od.DoubleStatistics.Sum)
+		}
+	} else if od.GetNumberOfValues() > 0 {
+		d.sumInvalid = true
+		d.DoubleStatistics.Sum = nil
+	}
+	d.BaseStatistics.Merge(od.BaseStatistics)
+}
+
+func (d *DoubleStatistics) Statistics() *proto.ColumnStatistics {
+	return d.ColumnStatistics
+}
+
+func (d *DoubleStatistics) Reset() {
+	*d = *NewDoubleStatistics()
+}
+
 type StringStatistics struct {
 	BaseStatistics
-	minSet bool
+	minSet      bool
+	maxSet      bool
+	sumOverflow bool
 }
 
 func NewStringStatistics() *StringStatistics {
@@ -321,42 +471,163 @@ func NewStringStatistics() *StringStatistics {
 	}
 }
 
-func (s *StringStatistics) Merge(other ColumnStatistics) {
-	if ss, ok := other.(*StringStatistics); ok {
-		if ss.StringStatistics.Maximum != nil && (s.StringStatistics.Maximum == nil || *ss.StringStatistics.Maximum > *s.StringStatistics.Maximum) {
-			v := *ss.StringStatistics.Maximum
-			s.StringStatistics.Maximum = &v
-		}
-		if ss.StringStatistics.Minimum != nil && (!s.minSet || *ss.StringStatistics.Minimum < *s.StringStatistics.Minimum) {
-			v := *ss.StringStatistics.Minimum
-			s.StringStatistics.Minimum = &v
-			s.minSet = true
-		}
-		if s.StringStatistics.Sum == nil {
-			zero := int64(0)
-			s.StringStatistics.Sum = &zero
-		}
-		*s.StringStatistics.Sum += ss.StringStatistics.GetSum()
-		s.BaseStatistics.Merge(ss.BaseStatistics)
+func truncateLowerBound(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
 	}
+	n := maxBytes
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n]
+}
+
+func truncateUpperBound(s string, maxBytes int) (string, bool) {
+	prefix := truncateLowerBound(s, maxBytes)
+	for len(prefix) > 0 {
+		r, size := utf8.DecodeLastRuneInString(prefix)
+		base := prefix[:len(prefix)-size]
+		if r == utf8.RuneError && size == 1 {
+			prefix = base
+			continue
+		}
+		next := r + 1
+		if next >= 0xD800 && next <= 0xDFFF {
+			next = 0xE000
+		}
+		if next <= utf8.MaxRune && len(base)+utf8.RuneLen(next) <= maxBytes {
+			return base + string(next), true
+		}
+		prefix = base
+	}
+	return "", false
+}
+
+func (s *StringStatistics) addSum(delta int64) {
+	if s.sumOverflow {
+		return
+	}
+	if s.StringStatistics.Sum == nil {
+		if s.GetNumberOfValues() > 0 {
+			s.sumOverflow = true
+			return
+		}
+		zero := int64(0)
+		s.StringStatistics.Sum = &zero
+	}
+	sum, ok := addInt64Checked(*s.StringStatistics.Sum, delta)
+	if !ok {
+		s.sumOverflow = true
+		s.StringStatistics.Sum = nil
+		return
+	}
+	*s.StringStatistics.Sum = sum
+}
+
+func (s *StringStatistics) currentMin() (val string, ok bool) {
+	if s.StringStatistics.Minimum != nil {
+		return *s.StringStatistics.Minimum, true
+	}
+	if s.StringStatistics.LowerBound != nil {
+		return *s.StringStatistics.LowerBound, true
+	}
+	return "", false
+}
+
+func (s *StringStatistics) currentMax() (val string, ok bool) {
+	if s.StringStatistics.Maximum != nil {
+		return *s.StringStatistics.Maximum, true
+	}
+	if s.StringStatistics.UpperBound != nil {
+		return *s.StringStatistics.UpperBound, true
+	}
+	return "", false
+}
+
+func (s *StringStatistics) updateMin(val string) {
+	cur, hasCur := s.currentMin()
+	if !s.minSet || !hasCur || val < cur {
+		s.minSet = true
+		if len(val) <= maxStringStatLength {
+			v := val
+			s.StringStatistics.Minimum = &v
+			s.StringStatistics.LowerBound = nil
+		} else {
+			v := truncateLowerBound(val, maxStringStatLength)
+			s.StringStatistics.Minimum = nil
+			s.StringStatistics.LowerBound = &v
+		}
+	}
+}
+
+func (s *StringStatistics) updateMax(val string) {
+	cur, hasCur := s.currentMax()
+	if !s.maxSet || !hasCur || val > cur {
+		s.maxSet = true
+		if len(val) <= maxStringStatLength {
+			v := val
+			s.StringStatistics.Maximum = &v
+			s.StringStatistics.UpperBound = nil
+		} else {
+			s.StringStatistics.Maximum = nil
+			if ub, ok := truncateUpperBound(val, maxStringStatLength); ok {
+				s.StringStatistics.UpperBound = &ub
+			} else {
+				s.StringStatistics.UpperBound = nil
+			}
+		}
+	}
+}
+
+func (s *StringStatistics) Merge(other ColumnStatistics) {
+	if s == nil || s.ColumnStatistics == nil || s.StringStatistics == nil {
+		return
+	}
+	ss, ok := other.(*StringStatistics)
+	if !ok || ss == nil || ss.ColumnStatistics == nil {
+		return
+	}
+	if ss.StringStatistics != nil {
+		if ss.StringStatistics.Minimum != nil {
+			s.updateMin(*ss.StringStatistics.Minimum)
+		} else if ss.StringStatistics.LowerBound != nil {
+			cur, hasCur := s.currentMin()
+			if !s.minSet || !hasCur || *ss.StringStatistics.LowerBound <= cur {
+				v := *ss.StringStatistics.LowerBound
+				s.StringStatistics.Minimum = nil
+				s.StringStatistics.LowerBound = &v
+				s.minSet = true
+			}
+		}
+		if ss.StringStatistics.Maximum != nil {
+			s.updateMax(*ss.StringStatistics.Maximum)
+		} else if ss.StringStatistics.UpperBound != nil {
+			cur, hasCur := s.currentMax()
+			if !s.maxSet || !hasCur || *ss.StringStatistics.UpperBound >= cur {
+				v := *ss.StringStatistics.UpperBound
+				s.StringStatistics.Maximum = nil
+				s.StringStatistics.UpperBound = &v
+				s.maxSet = true
+			}
+		}
+		if ss.sumOverflow || (ss.StringStatistics.Sum == nil && ss.GetNumberOfValues() > 0) {
+			s.sumOverflow = true
+			s.StringStatistics.Sum = nil
+		} else if ss.StringStatistics.Sum != nil {
+			s.addSum(*ss.StringStatistics.Sum)
+		}
+	} else if ss.GetNumberOfValues() > 0 {
+		s.sumOverflow = true
+		s.StringStatistics.Sum = nil
+	}
+	s.BaseStatistics.Merge(ss.BaseStatistics)
 }
 
 func (s *StringStatistics) Add(value interface{}) {
 	if val, ok := value.(string); ok {
-		if s.StringStatistics.Maximum == nil || val > *s.StringStatistics.Maximum {
-			valCopy := val
-			s.StringStatistics.Maximum = &valCopy
-		}
-		if !s.minSet || val < *s.StringStatistics.Minimum {
-			valCopy := val
-			s.StringStatistics.Minimum = &valCopy
-			s.minSet = true
-		}
-		if s.StringStatistics.Sum == nil {
-			zero := int64(0)
-			s.StringStatistics.Sum = &zero
-		}
-		*s.StringStatistics.Sum += int64(len(val))
+		s.updateMin(val)
+		s.updateMax(val)
+		s.addSum(int64(len(val)))
 	}
 	s.BaseStatistics.Add(value)
 }
@@ -364,20 +635,13 @@ func (s *StringStatistics) Add(value interface{}) {
 // AddBytes updates string statistics from a byte slice without allocating
 // unless the value establishes a new minimum or maximum.
 func (s *StringStatistics) AddBytes(val []byte) {
-	if s.StringStatistics.Maximum == nil || string(val) > *s.StringStatistics.Maximum {
-		valCopy := string(val)
-		s.StringStatistics.Maximum = &valCopy
+	if cur, hasCur := s.currentMax(); !s.maxSet || !hasCur || string(val) > cur {
+		s.updateMax(string(val))
 	}
-	if !s.minSet || string(val) < *s.StringStatistics.Minimum {
-		valCopy := string(val)
-		s.StringStatistics.Minimum = &valCopy
-		s.minSet = true
+	if cur, hasCur := s.currentMin(); !s.minSet || !hasCur || string(val) < cur {
+		s.updateMin(string(val))
 	}
-	if s.StringStatistics.Sum == nil {
-		zero := int64(0)
-		s.StringStatistics.Sum = &zero
-	}
-	*s.StringStatistics.Sum += int64(len(val))
+	s.addSum(int64(len(val)))
 	s.recordPresent(true)
 }
 
@@ -439,6 +703,392 @@ func (b *BucketStatistics) Reset() {
 	*b = *NewBucketStatistics()
 }
 
+// DateStatistics tracks min and max days since Unix epoch (1970-01-01) for date columns.
+type DateStatistics struct {
+	BaseStatistics
+}
+
+func NewDateStatistics() *DateStatistics {
+	base := NewBaseStatistics()
+	base.DateStatistics = &proto.DateStatistics{}
+	return &DateStatistics{
+		BaseStatistics: base,
+	}
+}
+
+func dateDaysSinceEpoch(t time.Time) int32 {
+	return int32(time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, time.UTC).Unix() / 86400)
+}
+
+func (d *DateStatistics) AddDays(days int32) {
+	if d.DateStatistics.Maximum == nil || days > *d.DateStatistics.Maximum {
+		v := days
+		d.DateStatistics.Maximum = &v
+	}
+	if d.DateStatistics.Minimum == nil || days < *d.DateStatistics.Minimum {
+		v := days
+		d.DateStatistics.Minimum = &v
+	}
+	d.recordPresent(true)
+}
+
+func (d *DateStatistics) AddDate(t time.Time) {
+	d.AddDays(dateDaysSinceEpoch(t))
+}
+
+func (d *DateStatistics) Add(value interface{}) {
+	switch v := value.(type) {
+	case time.Time:
+		d.AddDate(v)
+	case Date:
+		d.AddDate(v.Time)
+	default:
+		d.BaseStatistics.Add(value)
+	}
+}
+
+func (d *DateStatistics) Merge(other ColumnStatistics) {
+	if d == nil || d.ColumnStatistics == nil || d.DateStatistics == nil {
+		return
+	}
+	od, ok := other.(*DateStatistics)
+	if !ok || od == nil || od.ColumnStatistics == nil {
+		return
+	}
+	if od.DateStatistics != nil {
+		if od.DateStatistics.Maximum != nil && (d.DateStatistics.Maximum == nil || *od.DateStatistics.Maximum > *d.DateStatistics.Maximum) {
+			v := *od.DateStatistics.Maximum
+			d.DateStatistics.Maximum = &v
+		}
+		if od.DateStatistics.Minimum != nil && (d.DateStatistics.Minimum == nil || *od.DateStatistics.Minimum < *d.DateStatistics.Minimum) {
+			v := *od.DateStatistics.Minimum
+			d.DateStatistics.Minimum = &v
+		}
+	}
+	d.BaseStatistics.Merge(od.BaseStatistics)
+}
+
+func (d *DateStatistics) Statistics() *proto.ColumnStatistics {
+	return d.ColumnStatistics
+}
+
+func (d *DateStatistics) Reset() {
+	*d = *NewDateStatistics()
+}
+
+// DecimalStatistics tracks exact numeric min, max, and sum for decimal columns.
+type DecimalStatistics struct {
+	BaseStatistics
+	minVal      *big.Rat
+	maxVal      *big.Rat
+	sumInt      *big.Int
+	sumScale    int64
+	sumOverflow bool
+}
+
+func NewDecimalStatistics() *DecimalStatistics {
+	base := NewBaseStatistics()
+	base.DecimalStatistics = &proto.DecimalStatistics{}
+	return &DecimalStatistics{
+		BaseStatistics: base,
+	}
+}
+
+var bigTen = big.NewInt(10)
+
+func decimalToRat(d Decimal) *big.Rat {
+	if d.Int == nil {
+		return new(big.Rat)
+	}
+	if d.Scale == 0 {
+		return new(big.Rat).SetInt(d.Int)
+	}
+	if d.Scale > 0 {
+		denom := new(big.Int).Exp(bigTen, big.NewInt(d.Scale), nil)
+		return new(big.Rat).SetFrac(d.Int, denom)
+	}
+	mul := new(big.Int).Exp(bigTen, big.NewInt(-d.Scale), nil)
+	return new(big.Rat).SetInt(new(big.Int).Mul(d.Int, mul))
+}
+
+func parseDecimalString(s string) (Decimal, bool) {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return Decimal{}, false
+	}
+	neg := false
+	switch s[0] {
+	case '-':
+		neg = true
+		s = s[1:]
+	case '+':
+		s = s[1:]
+	}
+	var scale int64
+	if dot := strings.IndexByte(s, '.'); dot >= 0 {
+		scale = int64(len(s) - dot - 1)
+		s = s[:dot] + s[dot+1:]
+	}
+	if s == "" {
+		return Decimal{}, false
+	}
+	v, ok := new(big.Int).SetString(s, 10)
+	if !ok {
+		return Decimal{}, false
+	}
+	if neg {
+		v.Neg(v)
+	}
+	return Decimal{Int: v, Scale: scale}, true
+}
+
+func decimalDigitCount(v *big.Int) int {
+	if v == nil || v.Sign() == 0 {
+		return 1
+	}
+	var abs big.Int
+	abs.Abs(v)
+	return len(abs.String())
+}
+
+func (d *DecimalStatistics) addSumDecimal(val Decimal) {
+	if d.sumOverflow || val.Int == nil {
+		return
+	}
+	if d.sumInt == nil {
+		if d.GetNumberOfValues() > 0 && d.DecimalStatistics.Sum == nil {
+			d.sumOverflow = true
+			return
+		}
+		if d.DecimalStatistics.Sum != nil {
+			parsed, ok := parseDecimalString(*d.DecimalStatistics.Sum)
+			if !ok {
+				d.sumOverflow = true
+				d.DecimalStatistics.Sum = nil
+				return
+			}
+			d.sumInt = parsed.Int
+			d.sumScale = parsed.Scale
+		} else {
+			d.sumInt = new(big.Int).Set(val.Int)
+			d.sumScale = val.Scale
+			if decimalDigitCount(d.sumInt) > maxPrecision {
+				d.sumOverflow = true
+				d.sumInt = nil
+				d.DecimalStatistics.Sum = nil
+				return
+			}
+			s := Decimal{Int: d.sumInt, Scale: d.sumScale}.String()
+			d.DecimalStatistics.Sum = &s
+			return
+		}
+	}
+	addInt := new(big.Int).Set(val.Int)
+	if val.Scale > d.sumScale {
+		factor := new(big.Int).Exp(bigTen, big.NewInt(val.Scale-d.sumScale), nil)
+		d.sumInt.Mul(d.sumInt, factor)
+		d.sumScale = val.Scale
+	} else if d.sumScale > val.Scale {
+		factor := new(big.Int).Exp(bigTen, big.NewInt(d.sumScale-val.Scale), nil)
+		addInt.Mul(addInt, factor)
+	}
+	d.sumInt.Add(d.sumInt, addInt)
+	if decimalDigitCount(d.sumInt) > maxPrecision {
+		d.sumOverflow = true
+		d.sumInt = nil
+		d.DecimalStatistics.Sum = nil
+		return
+	}
+	s := Decimal{Int: d.sumInt, Scale: d.sumScale}.String()
+	d.DecimalStatistics.Sum = &s
+}
+
+func (d *DecimalStatistics) ensureBoundsLoaded() {
+	if d.minVal == nil && d.DecimalStatistics.Minimum != nil {
+		if parsed, ok := parseDecimalString(*d.DecimalStatistics.Minimum); ok {
+			d.minVal = decimalToRat(parsed)
+		}
+	}
+	if d.maxVal == nil && d.DecimalStatistics.Maximum != nil {
+		if parsed, ok := parseDecimalString(*d.DecimalStatistics.Maximum); ok {
+			d.maxVal = decimalToRat(parsed)
+		}
+	}
+}
+
+func (d *DecimalStatistics) AddDecimal(val Decimal) {
+	if val.Int == nil {
+		d.recordPresent(true)
+		return
+	}
+	d.ensureBoundsLoaded()
+	r := decimalToRat(val)
+	if d.minVal == nil || r.Cmp(d.minVal) < 0 {
+		d.minVal = new(big.Rat).Set(r)
+		s := val.String()
+		d.DecimalStatistics.Minimum = &s
+	}
+	if d.maxVal == nil || r.Cmp(d.maxVal) > 0 {
+		d.maxVal = new(big.Rat).Set(r)
+		s := val.String()
+		d.DecimalStatistics.Maximum = &s
+	}
+	d.addSumDecimal(val)
+	d.recordPresent(true)
+}
+
+func (d *DecimalStatistics) Add(value interface{}) {
+	switch v := value.(type) {
+	case Decimal:
+		d.AddDecimal(v)
+	case *Decimal:
+		if v == nil {
+			d.BaseStatistics.Add(nil)
+			return
+		}
+		d.AddDecimal(*v)
+	default:
+		d.BaseStatistics.Add(value)
+	}
+}
+
+func (d *DecimalStatistics) Merge(other ColumnStatistics) {
+	if d == nil || d.ColumnStatistics == nil || d.DecimalStatistics == nil {
+		return
+	}
+	od, ok := other.(*DecimalStatistics)
+	if !ok || od == nil || od.ColumnStatistics == nil {
+		return
+	}
+	d.ensureBoundsLoaded()
+	if od.DecimalStatistics != nil {
+		od.ensureBoundsLoaded()
+		if od.minVal != nil && od.DecimalStatistics.Minimum != nil {
+			if d.minVal == nil || od.minVal.Cmp(d.minVal) < 0 {
+				d.minVal = new(big.Rat).Set(od.minVal)
+				s := *od.DecimalStatistics.Minimum
+				d.DecimalStatistics.Minimum = &s
+			}
+		}
+		if od.maxVal != nil && od.DecimalStatistics.Maximum != nil {
+			if d.maxVal == nil || od.maxVal.Cmp(d.maxVal) > 0 {
+				d.maxVal = new(big.Rat).Set(od.maxVal)
+				s := *od.DecimalStatistics.Maximum
+				d.DecimalStatistics.Maximum = &s
+			}
+		}
+		if od.sumOverflow || (od.DecimalStatistics.Sum == nil && od.GetNumberOfValues() > 0) {
+			d.sumOverflow = true
+			d.sumInt = nil
+			d.DecimalStatistics.Sum = nil
+		} else if od.sumInt != nil {
+			d.addSumDecimal(Decimal{Int: od.sumInt, Scale: od.sumScale})
+		} else if od.DecimalStatistics.Sum != nil {
+			if parsed, ok := parseDecimalString(*od.DecimalStatistics.Sum); ok {
+				d.addSumDecimal(parsed)
+			} else {
+				d.sumOverflow = true
+				d.sumInt = nil
+				d.DecimalStatistics.Sum = nil
+			}
+		}
+	} else if od.GetNumberOfValues() > 0 {
+		d.sumOverflow = true
+		d.sumInt = nil
+		d.DecimalStatistics.Sum = nil
+	}
+	d.BaseStatistics.Merge(od.BaseStatistics)
+}
+
+func (d *DecimalStatistics) Statistics() *proto.ColumnStatistics {
+	return d.ColumnStatistics
+}
+
+func (d *DecimalStatistics) Reset() {
+	*d = *NewDecimalStatistics()
+}
+
+// BinaryStatistics tracks total byte length for binary columns.
+type BinaryStatistics struct {
+	BaseStatistics
+	sumOverflow bool
+}
+
+func NewBinaryStatistics() *BinaryStatistics {
+	base := NewBaseStatistics()
+	var sumValue int64
+	base.BinaryStatistics = &proto.BinaryStatistics{
+		Sum: &sumValue,
+	}
+	return &BinaryStatistics{
+		BaseStatistics: base,
+	}
+}
+
+func (b *BinaryStatistics) addSum(delta int64) {
+	if b.sumOverflow {
+		return
+	}
+	if b.BinaryStatistics.Sum == nil {
+		if b.GetNumberOfValues() > 0 {
+			b.sumOverflow = true
+			return
+		}
+		zero := int64(0)
+		b.BinaryStatistics.Sum = &zero
+	}
+	sum, ok := addInt64Checked(*b.BinaryStatistics.Sum, delta)
+	if !ok {
+		b.sumOverflow = true
+		b.BinaryStatistics.Sum = nil
+		return
+	}
+	*b.BinaryStatistics.Sum = sum
+}
+
+func (b *BinaryStatistics) AddBytes(val []byte) {
+	b.addSum(int64(len(val)))
+	b.recordPresent(true)
+}
+
+func (b *BinaryStatistics) Add(value interface{}) {
+	if v, ok := value.([]byte); ok {
+		b.AddBytes(v)
+		return
+	}
+	b.BaseStatistics.Add(value)
+}
+
+func (b *BinaryStatistics) Merge(other ColumnStatistics) {
+	if b == nil || b.ColumnStatistics == nil || b.BinaryStatistics == nil {
+		return
+	}
+	ob, ok := other.(*BinaryStatistics)
+	if !ok || ob == nil || ob.ColumnStatistics == nil {
+		return
+	}
+	if ob.BinaryStatistics != nil {
+		if ob.sumOverflow || (ob.BinaryStatistics.Sum == nil && ob.GetNumberOfValues() > 0) {
+			b.sumOverflow = true
+			b.BinaryStatistics.Sum = nil
+		} else if ob.BinaryStatistics.Sum != nil {
+			b.addSum(*ob.BinaryStatistics.Sum)
+		}
+	} else if ob.GetNumberOfValues() > 0 {
+		b.sumOverflow = true
+		b.BinaryStatistics.Sum = nil
+	}
+	b.BaseStatistics.Merge(ob.BaseStatistics)
+}
+
+func (b *BinaryStatistics) Statistics() *proto.ColumnStatistics {
+	return b.ColumnStatistics
+}
+
+func (b *BinaryStatistics) Reset() {
+	*b = *NewBinaryStatistics()
+}
+
 type TimestampStatistics struct {
 	BaseStatistics
 	minSet bool
@@ -454,19 +1104,22 @@ func NewTimestampStatistics() *TimestampStatistics {
 }
 
 func (i *TimestampStatistics) Merge(other ColumnStatistics) {
-	is, ok := other.(*TimestampStatistics)
-	if !ok {
+	if i == nil || i.ColumnStatistics == nil || i.TimestampStatistics == nil {
 		return
 	}
-	if is.maxSet && (!i.maxSet || is.TimestampStatistics.GetMaximum() > i.TimestampStatistics.GetMaximum()) {
-		v := is.TimestampStatistics.GetMaximum()
+	is, ok := other.(*TimestampStatistics)
+	if !ok || is == nil || is.ColumnStatistics == nil || is.TimestampStatistics == nil {
+		return
+	}
+	if is.TimestampStatistics.Maximum != nil && (!i.maxSet || *is.TimestampStatistics.Maximum > i.TimestampStatistics.GetMaximum()) {
+		v := *is.TimestampStatistics.Maximum
 		vUTC := is.TimestampStatistics.GetMaximumUtc()
 		i.TimestampStatistics.Maximum = &v
 		i.TimestampStatistics.MaximumUtc = &vUTC
 		i.maxSet = true
 	}
-	if is.minSet && (!i.minSet || is.TimestampStatistics.GetMinimum() < i.TimestampStatistics.GetMinimum()) {
-		v := is.TimestampStatistics.GetMinimum()
+	if is.TimestampStatistics.Minimum != nil && (!i.minSet || *is.TimestampStatistics.Minimum < i.TimestampStatistics.GetMinimum()) {
+		v := *is.TimestampStatistics.Minimum
 		vUTC := is.TimestampStatistics.GetMinimumUtc()
 		i.TimestampStatistics.Minimum = &v
 		i.TimestampStatistics.MinimumUtc = &vUTC
@@ -475,17 +1128,16 @@ func (i *TimestampStatistics) Merge(other ColumnStatistics) {
 	i.BaseStatistics.Merge(is.BaseStatistics)
 }
 
+// timestampStatMillis converts val to conservative millisecond lower/upper
+// bounds using exact nanosecond precision (avoiding sub-microsecond truncation
+// and UnixNano year-range overflow).
 func timestampStatMillis(val time.Time) (minMs, maxMs int64) {
-	us := val.UnixMicro()
-	// Round the lower bound down and the upper bound up to milliseconds so
-	// Hive 3.1 predicate pushdown never prunes a stripe containing a
-	// sub-millisecond boundary value.
-	minMs = us / 1000
-	if us < 0 && us%1000 != 0 {
-		minMs--
-	}
-	maxMs = us / 1000
-	if us > 0 && us%1000 != 0 {
+	sec := val.Unix()
+	nsec := int64(val.Nanosecond()) // always in [0, 999_999_999]
+	ms := sec*1000 + nsec/1_000_000
+	minMs = ms
+	maxMs = ms
+	if nsec%1_000_000 != 0 {
 		maxMs++
 	}
 	return minMs, maxMs
@@ -493,18 +1145,16 @@ func timestampStatMillis(val time.Time) (minMs, maxMs int64) {
 
 func (i *TimestampStatistics) AddTime(val time.Time) {
 	minMs, maxMs := timestampStatMillis(val)
-	utc := val.UTC()
-	minUTC, maxUTC := timestampStatMillis(utc)
 	if !i.maxSet || maxMs > i.TimestampStatistics.GetMaximum() {
 		v := maxMs
-		vUTC := maxUTC
+		vUTC := maxMs
 		i.TimestampStatistics.Maximum = &v
 		i.TimestampStatistics.MaximumUtc = &vUTC
 		i.maxSet = true
 	}
 	if !i.minSet || minMs < i.TimestampStatistics.GetMinimum() {
 		v := minMs
-		vUTC := minUTC
+		vUTC := minMs
 		i.TimestampStatistics.Minimum = &v
 		i.TimestampStatistics.MinimumUtc = &vUTC
 		i.minSet = true
@@ -514,23 +1164,8 @@ func (i *TimestampStatistics) AddTime(val time.Time) {
 
 func (i *TimestampStatistics) Add(value interface{}) {
 	if val, ok := value.(time.Time); ok {
-		minMs, maxMs := timestampStatMillis(val)
-		utc := val.UTC()
-		minUTC, maxUTC := timestampStatMillis(utc)
-		if !i.maxSet || maxMs > i.TimestampStatistics.GetMaximum() {
-			v := maxMs
-			vUTC := maxUTC
-			i.TimestampStatistics.Maximum = &v
-			i.TimestampStatistics.MaximumUtc = &vUTC
-			i.maxSet = true
-		}
-		if !i.minSet || minMs < i.TimestampStatistics.GetMinimum() {
-			v := minMs
-			vUTC := minUTC
-			i.TimestampStatistics.Minimum = &v
-			i.TimestampStatistics.MinimumUtc = &vUTC
-			i.minSet = true
-		}
+		i.AddTime(val)
+		return
 	}
 	i.BaseStatistics.Add(value)
 }

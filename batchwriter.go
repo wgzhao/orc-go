@@ -472,14 +472,11 @@ func writeColumnBatch(tw TreeWriter, numRows int, col *ColumnData) error {
 		if len(col.Floats) < numRows {
 			return fmt.Errorf("Floats slice length %d < numRows %d", len(col.Floats), numRows)
 		}
-		type presentRecorder interface {
-			recordPresent(bool)
-		}
-		stat, okStat := w.statistics.(presentRecorder)
-		var curStat presentRecorder
-		var okCurStat bool
+		stat, isDoubleStat := w.statistics.(*DoubleStatistics)
+		var curStat *DoubleStatistics
+		var isCurDoubleStat bool
 		if w.currentStatistics != nil {
-			curStat, okCurStat = w.currentStatistics.(presentRecorder)
+			curStat, isCurDoubleStat = w.currentStatistics.(*DoubleStatistics)
 		}
 		if w.bytesPerValue == 8 {
 			byt := w.buf[:8]
@@ -491,14 +488,14 @@ func writeColumnBatch(tw TreeWriter, numRows int, col *ColumnData) error {
 					continue
 				}
 				v := col.Floats[row]
-				if okStat {
-					stat.recordPresent(true)
+				if isDoubleStat {
+					stat.AddFloat64(v)
 				} else {
 					w.statistics.Add(v)
 				}
 				if w.currentStatistics != nil {
-					if okCurStat {
-						curStat.recordPresent(true)
+					if isCurDoubleStat {
+						curStat.AddFloat64(v)
 					} else {
 						w.currentStatistics.Add(v)
 					}
@@ -522,14 +519,14 @@ func writeColumnBatch(tw TreeWriter, numRows int, col *ColumnData) error {
 				continue
 			}
 			v := float32(col.Floats[row])
-			if okStat {
-				stat.recordPresent(true)
+			if isDoubleStat {
+				stat.AddFloat64(float64(v))
 			} else {
 				w.statistics.Add(v)
 			}
 			if w.currentStatistics != nil {
-				if okCurStat {
-					curStat.recordPresent(true)
+				if isCurDoubleStat {
+					curStat.AddFloat64(float64(v))
 				} else {
 					w.currentStatistics.Add(v)
 				}

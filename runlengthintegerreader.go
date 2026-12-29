@@ -14,7 +14,8 @@ type RunLengthIntegerReader struct {
 	repeat        bool
 	minRepeatSize int
 	err           error
-	nextByte      *byte
+	nextByte      byte
+	hasNextByte   bool
 }
 
 func NewRunLengthIntegerReader(r io.ByteReader, signed bool) *RunLengthIntegerReader {
@@ -78,15 +79,15 @@ func (r *RunLengthIntegerReader) available() error {
 		r.err = err
 		return err
 	}
-	r.nextByte = &byt
+	r.nextByte = byt
+	r.hasNextByte = true
 	return nil
 }
 
 func (r *RunLengthIntegerReader) ReadByte() (byte, error) {
-	if r.nextByte != nil {
-		byt := *r.nextByte
-		r.nextByte = nil
-		return byt, nil
+	if r.hasNextByte {
+		r.hasNextByte = false
+		return r.nextByte, nil
 	}
 	return r.r.ReadByte()
 }

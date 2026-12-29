@@ -134,7 +134,6 @@ type CompressionZlibDecoder struct {
 	isOriginal  bool
 	chunkLength int
 	chunkRead   int
-	remaining   int64
 }
 
 func (c *CompressionZlibDecoder) readHeader() error {
@@ -170,6 +169,9 @@ func (c *CompressionZlibDecoder) Read(p []byte) (int, error) {
 	for {
 		if c.decoded == nil {
 			if err := c.readHeader(); err != nil {
+				if err == io.EOF {
+					_ = c.Close()
+				}
 				return 0, err
 			}
 		}
@@ -187,6 +189,17 @@ func (c *CompressionZlibDecoder) Read(p []byte) (int, error) {
 		}
 		return n, err
 	}
+}
+
+// Close closes the underlying flate reader if one was allocated.
+func (c *CompressionZlibDecoder) Close() error {
+	if c.flateReader == nil {
+		return nil
+	}
+	err := c.flateReader.Close()
+	c.flateReader = nil
+	c.decoded = nil
+	return err
 }
 
 var flateWriterPools sync.Map // map[int]*sync.Pool

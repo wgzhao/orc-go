@@ -6,7 +6,8 @@ import "io"
 type RunLengthByteReader struct {
 	r             io.ByteReader
 	literals      []byte
-	nextByte      *byte
+	nextByte      byte
+	hasNextByte   bool
 	numLiterals   int
 	used          int
 	repeat        bool
@@ -28,15 +29,15 @@ func (b *RunLengthByteReader) available() error {
 		b.err = err
 		return err
 	}
-	b.nextByte = &byt
+	b.nextByte = byt
+	b.hasNextByte = true
 	return nil
 }
 
 func (b *RunLengthByteReader) ReadByte() (byte, error) {
-	if b.nextByte != nil {
-		byt := *b.nextByte
-		b.nextByte = nil
-		return byt, nil
+	if b.hasNextByte {
+		b.hasNextByte = false
+		return b.nextByte, nil
 	}
 	return b.r.ReadByte()
 }

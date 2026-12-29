@@ -43,7 +43,8 @@ type RunLengthIntegerReaderV2 struct {
 	skipCorrupt     bool
 	currentEncoding RLEEncodingType
 	err             error
-	nextByte        *byte
+	nextByte        byte
+	hasNextByte     bool
 	minRepeatSize   int
 }
 
@@ -63,15 +64,15 @@ func (r *RunLengthIntegerReaderV2) available() error {
 		r.err = err
 		return err
 	}
-	r.nextByte = &byt
+	r.nextByte = byt
+	r.hasNextByte = true
 	return nil
 }
 
 func (r *RunLengthIntegerReaderV2) ReadByte() (byte, error) {
-	if r.nextByte != nil {
-		byt := *r.nextByte
-		r.nextByte = nil
-		return byt, nil
+	if r.hasNextByte {
+		r.hasNextByte = false
+		return r.nextByte, nil
 	}
 	return r.r.ReadByte()
 }

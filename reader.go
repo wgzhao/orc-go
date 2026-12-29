@@ -32,14 +32,12 @@ type SizedReaderAt interface {
 }
 
 type Reader struct {
-	r                        SizedReaderAt
-	closer                   io.Closer
-	postScript               *proto.PostScript
-	footer                   *proto.Footer
-	metadata                 *proto.Metadata
-	currentStripeOffset      int
-	currentStripeInformation *proto.StripeInformation
-	schema                   *TypeDescription
+	r          SizedReaderAt
+	closer     io.Closer
+	postScript *proto.PostScript
+	footer     *proto.Footer
+	metadata   *proto.Metadata
+	schema     *TypeDescription
 }
 
 func NewReader(r SizedReaderAt) (*Reader, error) {
@@ -384,7 +382,7 @@ func (r *Reader) createSchemaAt(types []*proto.Type, rootColumn, depth int, visi
 			}
 		}
 		return td, nil
-	case proto.Type_TIMESTAMP:
+	case proto.Type_TIMESTAMP, proto.Type_TIMESTAMP_INSTANT:
 		return NewTypeDescription(SetCategory(CategoryTimestamp))
 	case proto.Type_DATE:
 		return NewTypeDescription(SetCategory(CategoryDate))
