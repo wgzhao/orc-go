@@ -21,17 +21,23 @@ type Cursor struct {
 	nextVal      []interface{}
 	currentRow   int
 	err          error
+	selectErr    error
 	stripeOffset int
 }
 
 // Select determines the columns that will be read from the ORC file.
 // Only streams for the selected columns will be loaded into memory.
 func (c *Cursor) Select(fields ...string) *Cursor {
+	if c.err == c.selectErr {
+		c.err = nil
+	}
+	c.selectErr = nil
 	var columns []*TypeDescription
 	var included []int
 	for _, field := range fields {
 		column, err := c.Reader.schema.GetField(field)
 		if err != nil {
+			c.selectErr = err
 			c.err = err
 			return c
 		}
@@ -46,6 +52,10 @@ func (c *Cursor) Select(fields ...string) *Cursor {
 
 // SelectStripe retrieves the stream information for the specified stripe.
 func (c *Cursor) SelectStripe(n int) error {
+	if c.selectErr != nil {
+		c.err = c.selectErr
+		return c.selectErr
+	}
 	if n < 0 {
 		return fmt.Errorf("stripe index %d must not be negative", n)
 	}
@@ -186,6 +196,13 @@ func (c *Cursor) Err() error {
 // Stripes prepares the next stripe for reading, returning true once its ready. It
 // returns false if an error occurs whilst preparing the stripe.
 func (c *Cursor) Stripes() bool {
+	if c.selectErr != nil {
+		c.err = c.selectErr
+		return false
+	}
+	if c.err != nil {
+		return false
+	}
 	// Prepare the next stripe for reading.
 	err := c.prepareNextStripe()
 	if err != nil {

@@ -57,13 +57,42 @@ func (c CompressionNoneEncoder) Flush() error {
 }
 
 type CompressionZlib struct {
-	Level    int
-	Strategy int
+	Level     int
+	Strategy  int
+	BlockSize int
 }
 
-// Encoder implements the CompressionCodec interface. This is currently not implemented.
+// CompressionZlibEncoder implements an ORC chunked Zlib encoder.
+type CompressionZlibEncoder struct {
+	*blockEncoder
+}
+
+// Encoder implements the CompressionCodec interface.
 func (c CompressionZlib) Encoder(w io.Writer) io.WriteCloser {
-	return &CompressionZlibEncoder{destination: w, Level: c.Level}
+	level := c.Level
+	var compressed bytes.Buffer
+	return &CompressionZlibEncoder{
+		blockEncoder: newBlockEncoder(w, c.BlockSize, func(src []byte) ([]byte, error) {
+			fw, err := getFlateWriter(level)
+			if err != nil {
+				return nil, err
+			}
+			defer func() {
+				if poolAny, ok := flateWriterPools.Load(level); ok {
+					poolAny.(*sync.Pool).Put(fw)
+				}
+			}()
+			compressed.Reset()
+			fw.Reset(&compressed)
+			if _, err := fw.Write(src); err != nil {
+				return nil, err
+			}
+			if err := fw.Close(); err != nil {
+				return nil, err
+			}
+			return compressed.Bytes(), nil
+		}),
+	}
 }
 
 // Decoder implements the CompressionCodec interface.
@@ -165,98 +194,41 @@ func getFlateWriter(level int) (*flate.Writer, error) {
 	return v.(*flate.Writer), nil
 }
 
-// CompressionZlibEncoder implements the CompressionCodec for Zlib compression.
-type CompressionZlibEncoder struct {
-	Level            int
-	destination      io.Writer
-	w                *flate.Writer
-	started          bool
-	compressedBuffer bytes.Buffer
-	rawBuffer        bytes.Buffer
-}
-
-func (c *CompressionZlibEncoder) Write(p []byte) (int, error) {
-	if c.w == nil {
-		w, err := getFlateWriter(c.Level)
-		if err != nil {
-			return 0, err
+func codecBlockSize(codec CompressionCodec) int {
+	var bs int
+	switch c := codec.(type) {
+	case CompressionZlib:
+		bs = c.BlockSize
+	case *CompressionZlib:
+		if c != nil {
+			bs = c.BlockSize
 		}
-		c.w = w
-	}
-	if !c.started {
-		c.compressedBuffer.Reset()
-		c.rawBuffer.Reset()
-		c.w.Reset(&c.compressedBuffer)
-		c.started = true
-	}
-
-	n, err := c.rawBuffer.Write(p)
-	if err != nil {
-		return 0, err
-	}
-	if n != len(p) {
-		return 0, fmt.Errorf("Expected to write %d bytes, wrote %d", len(p), n)
-	}
-
-	n, err = c.w.Write(p)
-	return n, err
-}
-
-func (c *CompressionZlibEncoder) Close() error {
-	return c.flush()
-}
-
-func (c *CompressionZlibEncoder) releaseWriter() {
-	if c.w != nil {
-		if poolAny, ok := flateWriterPools.Load(c.Level); ok {
-			poolAny.(*sync.Pool).Put(c.w)
+	case CompressionSnappy:
+		bs = c.BlockSize
+	case *CompressionSnappy:
+		if c != nil {
+			bs = c.BlockSize
 		}
-		c.w = nil
+	case CompressionLz4:
+		bs = c.BlockSize
+	case *CompressionLz4:
+		if c != nil {
+			bs = c.BlockSize
+		}
+	case CompressionZstd:
+		bs = c.BlockSize
+	case *CompressionZstd:
+		if c != nil {
+			bs = c.BlockSize
+		}
 	}
-}
-
-func (c *CompressionZlibEncoder) flush() error {
-	if !c.started {
-		return nil
+	if bs <= 0 {
+		return int(DefaultCompressionChunkSize)
 	}
-	defer func() {
-		c.started = false
-		c.releaseWriter()
-		c.rawBuffer.Reset()
-		c.compressedBuffer.Reset()
-	}()
-
-	if err := c.w.Close(); err != nil {
-		return err
+	if bs > maxChunkLength {
+		return maxChunkLength
 	}
-
-	var header []byte
-	var payload io.Reader
-	var expected int
-	if c.compressedBuffer.Len() < c.rawBuffer.Len() {
-		header, _ = compressionHeader(c.compressedBuffer.Len(), false)
-		payload = &c.compressedBuffer
-		expected = c.compressedBuffer.Len()
-	} else {
-		header, _ = compressionHeader(c.rawBuffer.Len(), true)
-		payload = &c.rawBuffer
-		expected = c.rawBuffer.Len()
-	}
-	n, err := c.destination.Write(header)
-	if err != nil {
-		return err
-	}
-	if n != len(header) {
-		return fmt.Errorf("Expected to write %d bytes, wrote %d", len(header), n)
-	}
-	nWritten, err := io.Copy(c.destination, payload)
-	if err != nil {
-		return err
-	}
-	if int(nWritten) != expected {
-		return fmt.Errorf("Expected to write %d bytes, wrote %d", expected, nWritten)
-	}
-	return nil
+	return bs
 }
 
 // blockEncoder frames a raw block compression codec into ORC 3-byte chunk headers.

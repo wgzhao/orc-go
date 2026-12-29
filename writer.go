@@ -129,6 +129,7 @@ func SetCompression(codec CompressionCodec) WriterConfigFunc {
 		}
 
 		w.compressionCodec = codec
+		w.postScript.CompressionBlockSize = ptrUint64(uint64(codecBlockSize(codec)))
 		return nil
 	}
 }
@@ -565,8 +566,10 @@ func (w *Writer) Close() error {
 		return nil
 	}
 	w.closed = true
-	if err := w.writeStripe(); err != nil {
-		return err
+	if w.stripeRows > 0 {
+		if err := w.writeStripe(); err != nil {
+			return err
+		}
 	}
 	if err := w.writeMetadata(); err != nil {
 		return err

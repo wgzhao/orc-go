@@ -33,7 +33,7 @@ func NewBufferedWriter(codec CompressionCodec) *BufferedWriter {
 		codec:              codec,
 		uncompressedBuffer: &bytes.Buffer{},
 		encodedBuffer:      &bytes.Buffer{},
-		chunkSize:          int(DefaultCompressionChunkSize),
+		chunkSize:          codecBlockSize(codec),
 		raw:                raw,
 	}
 }

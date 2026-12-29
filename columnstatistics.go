@@ -1,6 +1,7 @@
 package orc
 
 import (
+	"math"
 	"sort"
 	"time"
 
@@ -165,11 +166,43 @@ func (b BaseStatistics) Statistics() *proto.ColumnStatistics {
 
 type IntegerStatistics struct {
 	BaseStatistics
-	minSet bool
+	minSet      bool
+	sumOverflow bool
+}
+
+func addInt64Checked(a, b int64) (int64, bool) {
+	if b > 0 && a > math.MaxInt64-b {
+		return 0, false
+	}
+	if b < 0 && a < math.MinInt64-b {
+		return 0, false
+	}
+	return a + b, true
+}
+
+func (i *IntegerStatistics) addSum(delta int64) {
+	if i.sumOverflow {
+		return
+	}
+	if i.IntStatistics.Sum == nil {
+		zero := int64(0)
+		i.IntStatistics.Sum = &zero
+	}
+	sum, ok := addInt64Checked(*i.IntStatistics.Sum, delta)
+	if !ok {
+		i.sumOverflow = true
+		i.IntStatistics.Sum = nil
+		return
+	}
+	*i.IntStatistics.Sum = sum
 }
 
 func (i *IntegerStatistics) Merge(other ColumnStatistics) {
-	if is, ok := other.(*IntegerStatistics); ok {
+	is, ok := other.(*IntegerStatistics)
+	if !ok || is == nil || is.ColumnStatistics == nil {
+		return
+	}
+	if is.IntStatistics != nil {
 		if is.IntStatistics.Maximum != nil && (i.IntStatistics.Maximum == nil || *is.IntStatistics.Maximum > *i.IntStatistics.Maximum) {
 			v := *is.IntStatistics.Maximum
 			i.IntStatistics.Maximum = &v
@@ -179,13 +212,14 @@ func (i *IntegerStatistics) Merge(other ColumnStatistics) {
 			i.IntStatistics.Minimum = &v
 			i.minSet = true
 		}
-		if i.IntStatistics.Sum == nil {
-			zero := int64(0)
-			i.IntStatistics.Sum = &zero
+		if is.sumOverflow || (is.IntStatistics.Sum == nil && is.GetNumberOfValues() > 0) {
+			i.sumOverflow = true
+			i.IntStatistics.Sum = nil
+		} else if is.IntStatistics.Sum != nil {
+			i.addSum(*is.IntStatistics.Sum)
 		}
-		*i.IntStatistics.Sum += is.IntStatistics.GetSum()
-		i.BaseStatistics.Merge(is.BaseStatistics)
 	}
+	i.BaseStatistics.Merge(is.BaseStatistics)
 }
 
 func (i *IntegerStatistics) AddInt64(val int64) {
@@ -198,11 +232,7 @@ func (i *IntegerStatistics) AddInt64(val int64) {
 		i.IntStatistics.Minimum = &valCopy
 		i.minSet = true
 	}
-	if i.IntStatistics.Sum == nil {
-		zero := int64(0)
-		i.IntStatistics.Sum = &zero
-	}
-	*i.IntStatistics.Sum += val
+	i.addSum(val)
 	i.recordPresent(true)
 }
 
@@ -241,11 +271,7 @@ func (i *IntegerStatistics) Add(value interface{}) {
 			i.IntStatistics.Minimum = &valCopy
 			i.minSet = true
 		}
-		if i.IntStatistics.Sum == nil {
-			zero := int64(0)
-			i.IntStatistics.Sum = &zero
-		}
-		*i.IntStatistics.Sum += val
+		i.addSum(val)
 	}
 	i.BaseStatistics.Add(value)
 }

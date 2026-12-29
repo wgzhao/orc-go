@@ -18,23 +18,41 @@ func NewDecimal(mant *big.Int, scale int64) Decimal {
 	}
 }
 
-func (d Decimal) String() string {
+func (d Decimal) toRat() *big.Rat {
 	var f big.Rat
+	if d.Scale < 0 {
+		factor := new(big.Int).Exp(big.NewInt(10), new(big.Int).Neg(big.NewInt(d.Scale)), nil)
+		f.SetInt(new(big.Int).Mul(d.Int, factor))
+		return &f
+	}
 	f.SetFrac(d.Int, scaleToDenominator(d.Scale))
-	return f.FloatString(int(d.Scale))
+	return &f
+}
+
+func (d Decimal) String() string {
+	if d.Int == nil {
+		return "0"
+	}
+	prec := int(d.Scale)
+	if prec < 0 {
+		prec = 0
+	}
+	return d.toRat().FloatString(prec)
 }
 
 func (d Decimal) Float64() float64 {
-	var f big.Rat
-	f.SetFrac(d.Int, scaleToDenominator(d.Scale))
-	fl, _ := f.Float64()
+	if d.Int == nil {
+		return 0
+	}
+	fl, _ := d.toRat().Float64()
 	return fl
 }
 
 func (d Decimal) Float32() float32 {
-	var f big.Rat
-	f.SetFrac(d.Int, scaleToDenominator(d.Scale))
-	fl, _ := f.Float32()
+	if d.Int == nil {
+		return 0
+	}
+	fl, _ := d.toRat().Float32()
 	return fl
 }
 

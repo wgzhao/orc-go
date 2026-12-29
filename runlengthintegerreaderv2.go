@@ -110,9 +110,6 @@ func (r *RunLengthIntegerReaderV2) readValues(ignoreEOF bool) error {
 	if err != nil {
 		return err
 	}
-	if firstByte < 0 {
-		return fmt.Errorf("Read past end of RLE integer from from %v", r)
-	}
 	r.currentEncoding = RLEEncodingType((uint64(firstByte) >> 6) & 0x03)
 	switch r.currentEncoding {
 	case RLEV2IntShortRepeat:
@@ -189,6 +186,9 @@ func (r *RunLengthIntegerReaderV2) readDeltaValues(firstByte byte) error {
 			}
 		}
 	} else {
+		if l == 0 {
+			return ErrCorrupt
+		}
 		deltaBase, err := readVslong(r)
 		if err != nil {
 			return err
