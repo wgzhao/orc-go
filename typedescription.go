@@ -23,25 +23,26 @@ func (c Category) String() string {
 }
 
 var (
-	CategoryBoolean   = Category{"boolean", true, proto.Type_BOOLEAN.Enum()}
-	CategoryByte      = Category{"tinyint", true, proto.Type_BYTE.Enum()}
-	CategoryShort     = Category{"smallint", true, proto.Type_SHORT.Enum()}
-	CategoryInt       = Category{"int", true, proto.Type_INT.Enum()}
-	CategoryLong      = Category{"bigint", true, proto.Type_LONG.Enum()}
-	CategoryFloat     = Category{"float", true, proto.Type_FLOAT.Enum()}
-	CategoryDouble    = Category{"double", true, proto.Type_DOUBLE.Enum()}
-	CategoryString    = Category{"string", true, proto.Type_STRING.Enum()}
-	CategoryDate      = Category{"date", true, proto.Type_DATE.Enum()}
-	CategoryTimestamp = Category{"timestamp", true, proto.Type_TIMESTAMP.Enum()}
-	CategoryBinary    = Category{"binary", true, proto.Type_BINARY.Enum()}
-	CategoryDecimal   = Category{"decimal", true, proto.Type_DECIMAL.Enum()}
-	CategoryVarchar   = Category{"varchar", true, proto.Type_VARCHAR.Enum()}
-	CategoryChar      = Category{"char", true, proto.Type_CHAR.Enum()}
-	CategoryList      = Category{"array", false, proto.Type_LIST.Enum()}
-	CategoryMap       = Category{"map", false, proto.Type_MAP.Enum()}
-	CategoryStruct    = Category{"struct", false, proto.Type_STRUCT.Enum()}
-	CategoryUnion     = Category{"uniontype", false, proto.Type_UNION.Enum()}
-	Categories        = []Category{
+	CategoryBoolean          = Category{"boolean", true, proto.Type_BOOLEAN.Enum()}
+	CategoryByte             = Category{"tinyint", true, proto.Type_BYTE.Enum()}
+	CategoryShort            = Category{"smallint", true, proto.Type_SHORT.Enum()}
+	CategoryInt              = Category{"int", true, proto.Type_INT.Enum()}
+	CategoryLong             = Category{"bigint", true, proto.Type_LONG.Enum()}
+	CategoryFloat            = Category{"float", true, proto.Type_FLOAT.Enum()}
+	CategoryDouble           = Category{"double", true, proto.Type_DOUBLE.Enum()}
+	CategoryString           = Category{"string", true, proto.Type_STRING.Enum()}
+	CategoryDate             = Category{"date", true, proto.Type_DATE.Enum()}
+	CategoryTimestamp        = Category{"timestamp", true, proto.Type_TIMESTAMP.Enum()}
+	CategoryTimestampInstant = Category{"timestamp_instant", true, proto.Type_TIMESTAMP_INSTANT.Enum()}
+	CategoryBinary           = Category{"binary", true, proto.Type_BINARY.Enum()}
+	CategoryDecimal          = Category{"decimal", true, proto.Type_DECIMAL.Enum()}
+	CategoryVarchar          = Category{"varchar", true, proto.Type_VARCHAR.Enum()}
+	CategoryChar             = Category{"char", true, proto.Type_CHAR.Enum()}
+	CategoryList             = Category{"array", false, proto.Type_LIST.Enum()}
+	CategoryMap              = Category{"map", false, proto.Type_MAP.Enum()}
+	CategoryStruct           = Category{"struct", false, proto.Type_STRUCT.Enum()}
+	CategoryUnion            = Category{"uniontype", false, proto.Type_UNION.Enum()}
+	Categories               = []Category{
 		CategoryBoolean,
 		CategoryByte,
 		CategoryShort,
@@ -52,6 +53,7 @@ var (
 		CategoryString,
 		CategoryDate,
 		CategoryTimestamp,
+		CategoryTimestampInstant,
 		CategoryBinary,
 		CategoryDecimal,
 		CategoryVarchar,
@@ -103,7 +105,7 @@ func (s *stringPosition) parseCategory() (Category, error) {
 	start := s.position
 	for s.position < s.length {
 		ch := []rune(s.value)[s.position]
-		if !unicode.IsLetter(rune(ch)) {
+		if !unicode.IsLetter(ch) && ch != '_' {
 			break
 		}
 		s.position++
@@ -245,7 +247,8 @@ func (s *stringPosition) parseType() (*TypeDescription, error) {
 		CategoryLong.name,
 		CategoryShort.name,
 		CategoryString.name,
-		CategoryTimestamp.name:
+		CategoryTimestamp.name,
+		CategoryTimestampInstant.name:
 	case CategoryChar.name,
 		CategoryVarchar.name:
 		err = s.requireChar('(')

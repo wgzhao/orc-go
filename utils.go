@@ -242,7 +242,7 @@ func percentileBits(data []int64, offset int, length int, p float64) int {
 
 	// histogram that store the encoded bit requirement for each values.
 	// maximum number of bits that can encoded is 32 (refer fixedBitSizes)
-	hist := make([]int, 32, 32)
+	var hist [32]int
 
 	// compute the histogram
 	for i := offset; i < (offset + length); i++ {

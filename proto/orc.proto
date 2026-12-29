@@ -38,6 +38,10 @@ message StringStatistics {
   optional string maximum = 2;
   // sum will store the total length of all strings in a stripe
   optional sint64 sum = 3;
+  // If the minimum or maximum value was longer than 1024 bytes, store a lower or upper
+  // bound instead of the minimum or maximum values above.
+  optional string lowerBound = 4;
+  optional string upperBound = 5;
 }
 
 message BucketStatistics {
@@ -62,11 +66,21 @@ message TimestampStatistics {
   optional sint64 maximum = 2;
   optional sint64 minimumUtc = 3;
   optional sint64 maximumUtc = 4;
+  // store the lower 6 digits of the nanosecond field as (nanos + 1)
+  optional int32 minimumNanos = 5;
+  optional int32 maximumNanos = 6;
 }
 
 message BinaryStatistics {
   // sum will store the total binary blob length in a stripe
   optional sint64 sum = 1;
+}
+
+// Statistics for list and map
+message CollectionStatistics {
+  optional uint64 minChildren = 1;
+  optional uint64 maxChildren = 2;
+  optional uint64 totalChildren = 3;
 }
 
 message ColumnStatistics {
@@ -80,6 +94,8 @@ message ColumnStatistics {
   optional BinaryStatistics binaryStatistics = 8;
   optional TimestampStatistics timestampStatistics = 9;
   optional bool hasNull = 10;
+  optional uint64 bytesOnDisk = 11;
+  optional CollectionStatistics collectionStatistics = 12;
 }
 
 message RowIndexEntry {
@@ -162,6 +178,7 @@ message Type {
     DATE = 15;
     VARCHAR = 16;
     CHAR = 17;
+    TIMESTAMP_INSTANT = 18;
   }
   optional Kind kind = 1;
   repeated uint32 subtypes = 2 [packed=true];
@@ -192,6 +209,14 @@ message Metadata {
   repeated StripeStatistics stripeStats = 1;
 }
 
+enum CalendarKind {
+  UNKNOWN_CALENDAR = 0;
+  // A hybrid Julian/Gregorian calendar with a cutover point in October 1582.
+  JULIAN_GREGORIAN = 1;
+  // A calendar that extends the Gregorian calendar back forever.
+  PROLEPTIC_GREGORIAN = 2;
+}
+
 message Footer {
   optional uint64 headerLength = 1;
   optional uint64 contentLength = 2;
@@ -207,6 +232,10 @@ message Footer {
   // 1 = ORC C++
   // 2 = Presto
   optional uint32 writer = 9;
+  // Field 10 is reserved for encryption in the Apache ORC spec.
+  reserved 10;
+  optional CalendarKind calendar = 11;
+  optional string softwareVersion = 12;
 }
 
 enum CompressionKind {

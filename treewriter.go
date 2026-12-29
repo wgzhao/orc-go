@@ -656,7 +656,7 @@ type StringTreeWriter struct {
 	lengthsIntWriter      IntegerWriter
 	dictionaryEncodedData IntegerWriter
 	dictionary            *DictionaryV2
-	bufferedValues        []string
+	bufferedValues        []int32
 	bufferedBytes         int64
 	numValues             int
 	maxLength             int
@@ -695,7 +695,7 @@ func NewStringTreeWriter(category Category, codec CompressionCodec) (*StringTree
 		BaseTreeWriter: base,
 		data:           data.buffer,
 		lengths:        lengths.buffer,
-		bufferedValues: make([]string, 0),
+		bufferedValues: make([]int32, 0),
 		dictionary:     NewDictionaryV2(),
 	}
 	return s, nil
@@ -707,9 +707,9 @@ func (s *StringTreeWriter) writeStringUnchecked(value string) error {
 		return s.writeDirectValue(value)
 	}
 	s.numValues++
-	canon := s.dictionary.add(value)
-	s.bufferedValues = append(s.bufferedValues, canon)
-	s.bufferedBytes += int64(len(canon))
+	idx := s.dictionary.add(value)
+	s.bufferedValues = append(s.bufferedValues, idx)
+	s.bufferedBytes += int64(len(value))
 	if s.numValues >= directSampleInterval && s.numValues%directSampleInterval == 0 {
 		if !s.useDictionaryEncoding() || s.estimatedDictionaryMemory() > DefaultMaxDictionaryBytes {
 			return s.switchToDirect()
@@ -754,9 +754,9 @@ func (s *StringTreeWriter) WriteBytesValue(value []byte) error {
 		return s.writeDirectBytes(value)
 	}
 	s.numValues++
-	canon := s.dictionary.addBytes(value)
-	s.bufferedValues = append(s.bufferedValues, canon)
-	s.bufferedBytes += int64(len(canon))
+	idx := s.dictionary.addBytes(value)
+	s.bufferedValues = append(s.bufferedValues, idx)
+	s.bufferedBytes += int64(len(value))
 	if s.numValues >= directSampleInterval && s.numValues%directSampleInterval == 0 {
 		if !s.useDictionaryEncoding() || s.estimatedDictionaryMemory() > DefaultMaxDictionaryBytes {
 			return s.switchToDirect()
@@ -775,8 +775,8 @@ func (s *StringTreeWriter) writeDirectBytes(value []byte) error {
 }
 
 func (s *StringTreeWriter) estimatedDictionaryMemory() int64 {
-	// Estimate raw unique bytes + map entry overhead + bufferedValues slice headers.
-	return s.dictionary.uniqueBytes + int64(s.dictionary.size())*64 + int64(len(s.bufferedValues))*16
+	// Estimate raw unique bytes + map entry overhead + bufferedValues int32 indices.
+	return s.dictionary.uniqueBytes + int64(s.dictionary.size())*64 + int64(len(s.bufferedValues))*4
 }
 
 func (s *StringTreeWriter) writeDirectValue(value string) error {
@@ -807,8 +807,8 @@ func (s *StringTreeWriter) switchToDirect() error {
 }
 
 func (s *StringTreeWriter) writeBufferedDirect() error {
-	for _, value := range s.bufferedValues {
-		if err := s.writeDirectValue(value); err != nil {
+	for _, idx := range s.bufferedValues {
+		if err := s.writeDirectValue(s.dictionary.values[idx]); err != nil {
 			return err
 		}
 	}
@@ -879,8 +879,8 @@ func (s *StringTreeWriter) flushDictionaryValues() error {
 	if err != nil {
 		return err
 	}
-	// Prepare the dictionary.
-	s.dictionary.prepare()
+	// Prepare the dictionary and obtain the old->sorted index remap table.
+	remap := s.dictionary.prepare()
 	err = s.dictionary.forEach(func(value string) error {
 		_, err := s.dictionaryData.WriteString(value)
 		if err != nil {
@@ -891,12 +891,8 @@ func (s *StringTreeWriter) flushDictionaryValues() error {
 	if err != nil {
 		return err
 	}
-	for _, value := range s.bufferedValues {
-		i, ok := s.dictionary.get(value)
-		if !ok {
-			return fmt.Errorf("value: %s not found in dictionary", value)
-		}
-		err := s.dictionaryEncodedData.WriteInt(int64(i))
+	for _, oldIdx := range s.bufferedValues {
+		err := s.dictionaryEncodedData.WriteInt(int64(remap[oldIdx]))
 		if err != nil {
 			return err
 		}

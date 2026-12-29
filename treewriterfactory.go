@@ -97,7 +97,7 @@ func createTreeWriter(codec CompressionCodec, schema *TypeDescription, writers w
 		if err != nil {
 			return nil, err
 		}
-	case CategoryTimestamp:
+	case CategoryTimestamp, CategoryTimestampInstant:
 		treeWriter, err = NewTimestampTreeWriter(category, codec)
 		if err != nil {
 			return nil, err

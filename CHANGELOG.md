@@ -7,11 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Implemented `DoubleStatistics` (`float`/`double`), `DateStatistics` (`date`), `DecimalStatistics` (`decimal`), and `BinaryStatistics` (`binary`) column statistics for both `Writer.Write` and `Writer.WriteBatch`.
+- Synced newer Apache ORC `proto/orc.proto` fields (`StringStatistics.lowerBound/upperBound`, `TimestampStatistics.minimumNanos/maximumNanos`, `CollectionStatistics`, `ColumnStatistics.bytesOnDisk`, `Type.Kind.TIMESTAMP_INSTANT`, `CalendarKind`, `Footer.calendar`, `Footer.softwareVersion`). Writers now emit `Footer.calendar = PROLEPTIC_GREGORIAN` and `StringStatistics.lowerBound`/`upperBound`, while `TimestampStatistics.minimumNanos`/`maximumNanos`, `ColumnStatistics.bytesOnDisk`, `CollectionStatistics`, and `Footer.softwareVersion` are currently schema-synced for wire compatibility and reading.
+- Added `CategoryTimestampInstant` (`TIMESTAMP_INSTANT`) support so readers decode instant timestamps in UTC regardless of `StripeFooter.writerTimezone` and preserve `proto.Type_TIMESTAMP_INSTANT` in `TypeDescription`.
+- Added `StringStatistics` 1024-byte UTF-8 bound truncation (`lowerBound`/`upperBound`) to prevent footer bloat on large string values.
+
 ### Changed
 
 - **Breaking**: Removed the embedded `sync.Mutex` from `BufferedWriter` (dropping promoted `Lock`/`Unlock` methods and per-method locking); `Writer` already serializes all stream access under `Writer.mu`, and external callers using `BufferedWriter` directly must synchronize externally.
 - Replaced stdlib `compress/flate`, `compress/gzip`, and `github.com/golang/snappy` with `github.com/klauspost/compress`, reusing compression buffers and pooling LZ4 compressors for higher write throughput and lower allocations.
-- Optimized write-path helpers: avoided `io.Copy` scratch buffers in `BufferedWriter.spill`, skipped unused per-row-index `currentStatistics` when `RowIndexStride == 0`, used `proto.Clone` for stripe statistics snapshots, and simplified `findClosestNumBits` with `math/bits.Len64`.
+- Optimized write-path and read-path helpers: avoided `io.Copy` scratch buffers in `BufferedWriter.spill`, skipped unused per-row-index `currentStatistics` when `RowIndexStride == 0`, used `proto.Clone` for stripe statistics snapshots, simplified `findClosestNumBits` with `math/bits.Len64`, stack-allocated the `percentileBits` histogram, switched `StringTreeWriter` dictionary buffering to `[]int32` indices, eliminated `nextByte` pointer escapes in RLE readers, closed `CompressionZlibDecoder`'s `flateReader` on EOF, errors, and `Close`, and cleaned up unused struct fields in `Reader`/`Writer`.
+- Improved `TimestampStatistics` millisecond rounding to use exact nanosecond precision without redundant UTC conversion.
 
 ### Removed
 

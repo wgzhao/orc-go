@@ -35,31 +35,24 @@ var (
 )
 
 // Writer writes ORC files. Its methods are safe for concurrent use and
-// serialize concurrent Write, Flush and Close calls.
+// serialize concurrent Write, Flush and Close calls. For high-concurrency
+// workloads, prefer batching rows per goroutine via WriteBatch or writing to
+// independent Writer instances to minimize lock contention.
 type Writer struct {
 	mu                   sync.Mutex
 	schema               *TypeDescription
-	streams              streamWriterMap
 	w                    io.Writer
 	treeWriter           TreeWriter
 	treeWriters          writerMap
 	stripeRows           uint64
 	stripeOffset         uint64
-	stripeLength         uint64
-	stripeIndexOffset    uint64
 	stripeTargetSize     int64
 	stripeTargetRowCount int64
 	footer               *proto.Footer
-	footerLength         uint64
 	postScript           *proto.PostScript
-	postScriptLength     uint8
 	metadata             *proto.Metadata
-	metadataLength       uint64
 	totalRows            uint64
 	statistics           statisticsMap
-	indexes              map[int]*proto.RowIndex
-	indexOffset          uint64
-	chunkOffset          uint64
 	compressionCodec     CompressionCodec
 	closed               bool
 }
@@ -160,9 +153,7 @@ func NewWriter(w io.Writer, fns ...WriterConfigFunc) (*Writer, error) {
 		stripeOffset:         uint64(len(magic)),
 		stripeTargetSize:     DefaultStripeTargetSize,
 		stripeTargetRowCount: DefaultStripeTargetRowCount,
-		streams:              make(streamWriterMap),
 		statistics:           make(statisticsMap),
-		indexes:              make(map[int]*proto.RowIndex),
 		footer: &proto.Footer{
 			Writer: ptrUint32(WriterImplementation),
 			// Index entries are not written because orc-go does not record the
@@ -170,6 +161,7 @@ func NewWriter(w io.Writer, fns ...WriterConfigFunc) (*Writer, error) {
 			// incomplete row index makes Hive fail when seeking.
 			RowIndexStride: ptrUint32(0),
 			Statistics:     []*proto.ColumnStatistics{},
+			Calendar:       proto.CalendarKind_PROLEPTIC_GREGORIAN.Enum(),
 		},
 		postScript: &proto.PostScript{
 			Magic:                ptrStr(magic),
@@ -540,7 +532,6 @@ func (w *Writer) writeStripe() error {
 	stripeRows := w.stripeRows
 	// Reset the stripe rows ready for the next stripe.
 	w.stripeRows = 0
-	w.stripeIndexOffset = 0
 
 	// Append stripe information to the footer
 	footerLength := uint64(postFooterLength - preFooterLength)
