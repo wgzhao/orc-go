@@ -284,11 +284,8 @@ func TestUnionMalformedTagReturnsError(t *testing.T) {
 			t.Fatalf("UnionTreeReader panicked: %v", p)
 		}
 	}()
-	if !u.Next() {
-		t.Fatal("expected Next true")
-	}
-	if v := u.Value(); v != nil {
-		t.Fatalf("Value = %#v, want nil", v)
+	if u.Next() {
+		t.Fatal("expected Next false for out-of-range union tag")
 	}
 	if u.Err() == nil {
 		t.Fatal("expected error for out-of-range union tag")
@@ -311,11 +308,14 @@ func TestStringDirectInvalidLength(t *testing.T) {
 			length: stubIntegerReader{value: l},
 			data:   bytes.NewReader([]byte("abc")),
 		}
+		if s.Next() {
+			t.Errorf("Next() with length %d = true, want false", l)
+		}
 		if got := s.String(); got != "" {
 			t.Errorf("String() with length %d = %q, want empty", l, got)
 		}
-		if s.err == nil {
-			t.Errorf("String() with length %d did not record an error", l)
+		if s.Err() == nil {
+			t.Errorf("Next() with length %d did not record an error", l)
 		}
 	}
 }

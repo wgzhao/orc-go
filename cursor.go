@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"reflect"
+	"time"
 
 	gproto "google.golang.org/protobuf/proto"
 
@@ -138,17 +139,25 @@ func (c *Cursor) next() bool {
 	return true
 }
 
-// row preallocates the next row of values and stores in nextVal.
+// row populates the reused nextVal buffer with the current row's values.
 func (c *Cursor) row() {
-	c.nextVal = make([]interface{}, len(c.readers), len(c.readers))
+	if len(c.nextVal) != len(c.readers) {
+		c.nextVal = make([]interface{}, len(c.readers))
+	}
 	for i, reader := range c.readers {
 		c.nextVal[i] = reader.Value()
 	}
 }
 
-// Row returns the next row of values.
+// Row returns a copy of the current row of values, or nil if no row has been read.
+// For zero-allocation iteration, prefer Scan.
 func (c *Cursor) Row() []interface{} {
-	return c.nextVal
+	if c.nextVal == nil {
+		return nil
+	}
+	out := make([]interface{}, len(c.nextVal))
+	copy(out, c.nextVal)
+	return out
 }
 
 // Scan assigns the values returned by the readers to the destination pointers.
@@ -157,6 +166,146 @@ func (c *Cursor) Scan(dest ...interface{}) error {
 		return fmt.Errorf("expected destination slice of length %v got %v", len(c.readers), len(dest))
 	}
 	for i, v := range c.nextVal {
+		switch d := dest[i].(type) {
+		case *interface{}:
+			if d == nil {
+				return fmt.Errorf("destination %d must be a non-nil pointer, got %T", i, dest[i])
+			}
+			*d = v
+			continue
+		case *int64:
+			if d == nil {
+				return fmt.Errorf("destination %d must be a non-nil pointer, got %T", i, dest[i])
+			}
+			if v == nil {
+				*d = 0
+				continue
+			}
+			if x, ok := v.(int64); ok {
+				*d = x
+				continue
+			}
+		case *string:
+			if d == nil {
+				return fmt.Errorf("destination %d must be a non-nil pointer, got %T", i, dest[i])
+			}
+			if v == nil {
+				*d = ""
+				continue
+			}
+			if x, ok := v.(string); ok {
+				*d = x
+				continue
+			}
+		case *bool:
+			if d == nil {
+				return fmt.Errorf("destination %d must be a non-nil pointer, got %T", i, dest[i])
+			}
+			if v == nil {
+				*d = false
+				continue
+			}
+			if x, ok := v.(bool); ok {
+				*d = x
+				continue
+			}
+		case *Float:
+			if d == nil {
+				return fmt.Errorf("destination %d must be a non-nil pointer, got %T", i, dest[i])
+			}
+			if v == nil {
+				*d = 0
+				continue
+			}
+			if x, ok := v.(Float); ok {
+				*d = x
+				continue
+			}
+		case *Double:
+			if d == nil {
+				return fmt.Errorf("destination %d must be a non-nil pointer, got %T", i, dest[i])
+			}
+			if v == nil {
+				*d = 0
+				continue
+			}
+			if x, ok := v.(Double); ok {
+				*d = x
+				continue
+			}
+		case *int8:
+			if d == nil {
+				return fmt.Errorf("destination %d must be a non-nil pointer, got %T", i, dest[i])
+			}
+			if v == nil {
+				*d = 0
+				continue
+			}
+			if x, ok := v.(int8); ok {
+				*d = x
+				continue
+			}
+		case *byte:
+			if d == nil {
+				return fmt.Errorf("destination %d must be a non-nil pointer, got %T", i, dest[i])
+			}
+			if v == nil {
+				*d = 0
+				continue
+			}
+			if x, ok := v.(byte); ok {
+				*d = x
+				continue
+			}
+		case *[]byte:
+			if d == nil {
+				return fmt.Errorf("destination %d must be a non-nil pointer, got %T", i, dest[i])
+			}
+			if v == nil {
+				*d = nil
+				continue
+			}
+			if x, ok := v.([]byte); ok {
+				*d = x
+				continue
+			}
+		case *time.Time:
+			if d == nil {
+				return fmt.Errorf("destination %d must be a non-nil pointer, got %T", i, dest[i])
+			}
+			if v == nil {
+				*d = time.Time{}
+				continue
+			}
+			if x, ok := v.(time.Time); ok {
+				*d = x
+				continue
+			}
+		case *Date:
+			if d == nil {
+				return fmt.Errorf("destination %d must be a non-nil pointer, got %T", i, dest[i])
+			}
+			if v == nil {
+				*d = Date{}
+				continue
+			}
+			if x, ok := v.(Date); ok {
+				*d = x
+				continue
+			}
+		case *Decimal:
+			if d == nil {
+				return fmt.Errorf("destination %d must be a non-nil pointer, got %T", i, dest[i])
+			}
+			if v == nil {
+				*d = Decimal{}
+				continue
+			}
+			if x, ok := v.(Decimal); ok {
+				*d = x
+				continue
+			}
+		}
 		dv := reflect.ValueOf(dest[i])
 		if !dv.IsValid() || dv.Kind() != reflect.Ptr || dv.IsNil() {
 			return fmt.Errorf("destination %d must be a non-nil pointer, got %T", i, dest[i])

@@ -212,6 +212,9 @@ func (w *Writer) Write(values ...interface{}) error {
 	if w.closed {
 		return errWriterClosed
 	}
+	if err := validateTreeWriterValue(w.treeWriter, values); err != nil {
+		return err
+	}
 	if err := w.treeWriter.Write(values); err != nil {
 		return err
 	}

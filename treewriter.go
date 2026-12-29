@@ -8,6 +8,7 @@ import (
 	"math/big"
 	"reflect"
 	"time"
+	"unicode/utf8"
 
 	"github.com/wgzhao/orc-go/proto"
 )
@@ -643,10 +644,29 @@ type StringTreeWriter struct {
 	bufferedValues        []string
 	bufferedBytes         int64
 	numValues             int
+	maxLength             int
 	modeSelected          bool
 	streamingDirect       bool
 	isDictionaryEncoded   bool
 	dictionarySize        uint32
+}
+
+func (s *StringTreeWriter) validateStringLength(value string) error {
+	if s.maxLength > 0 && len(value) > s.maxLength {
+		if n := utf8.RuneCountInString(value); n > s.maxLength {
+			return fmt.Errorf("string length %d exceeds maxLength %d for %s column", n, s.maxLength, s.category)
+		}
+	}
+	return nil
+}
+
+func (s *StringTreeWriter) validateBytesLength(value []byte) error {
+	if s.maxLength > 0 && len(value) > s.maxLength {
+		if n := utf8.RuneCount(value); n > s.maxLength {
+			return fmt.Errorf("string length %d exceeds maxLength %d for %s column", n, s.maxLength, s.category)
+		}
+	}
+	return nil
 }
 
 // NewStringTreeWriter returns a new StringTreeWriter or an error if one occurs.
@@ -666,8 +686,7 @@ func NewStringTreeWriter(category Category, codec CompressionCodec) (*StringTree
 	return s, nil
 }
 
-// WriteString writes a string value to the StringTreeWriter returning an error if one occurs.
-func (s *StringTreeWriter) WriteString(value string) error {
+func (s *StringTreeWriter) writeStringUnchecked(value string) error {
 	if s.streamingDirect {
 		s.numValues++
 		return s.writeDirectValue(value)
@@ -684,11 +703,22 @@ func (s *StringTreeWriter) WriteString(value string) error {
 	return nil
 }
 
+// WriteString writes a string value to the StringTreeWriter returning an error if one occurs.
+func (s *StringTreeWriter) WriteString(value string) error {
+	if err := s.validateStringLength(value); err != nil {
+		return err
+	}
+	return s.writeStringUnchecked(value)
+}
+
 // WriteBytesValue writes a string column value from a byte slice, updating statistics
 // and the isPresent stream. In streaming direct mode it writes straight to the buffer
 // with zero per-row heap allocations. In dictionary mode it interns the value and
 // never retains a reference to the caller's slice.
 func (s *StringTreeWriter) WriteBytesValue(value []byte) error {
+	if err := s.validateBytesLength(value); err != nil {
+		return err
+	}
 	if ss, ok := s.statistics.(*StringStatistics); ok {
 		ss.AddBytes(value)
 	} else {
@@ -775,10 +805,13 @@ func (s *StringTreeWriter) Write(value interface{}) error {
 		return s.BaseTreeWriter.Write(value)
 	}
 	if str, ok := value.(string); ok {
+		if err := s.validateStringLength(str); err != nil {
+			return err
+		}
 		if err := s.BaseTreeWriter.Write(value); err != nil {
 			return err
 		}
-		return s.WriteString(str)
+		return s.writeStringUnchecked(str)
 	}
 	return fmt.Errorf("expected string value, received: %T", value)
 }
