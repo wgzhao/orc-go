@@ -2,8 +2,8 @@ package orc
 
 import (
 	"bytes"
-	"github.com/klauspost/compress/flate"
 	"fmt"
+	"github.com/klauspost/compress/flate"
 	"io"
 	"math"
 	"math/big"

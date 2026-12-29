@@ -2,9 +2,9 @@ package orc
 
 import (
 	"bufio"
-	"github.com/klauspost/compress/gzip"
 	"encoding/json"
 	"fmt"
+	"github.com/klauspost/compress/gzip"
 	"io"
 	"math"
 	"os"

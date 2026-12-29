@@ -2,9 +2,9 @@ package orc
 
 import (
 	"bytes"
-	"github.com/klauspost/compress/flate"
 	"encoding/json"
 	"errors"
+	"github.com/klauspost/compress/flate"
 	"io"
 	"math"
 	"math/big"
