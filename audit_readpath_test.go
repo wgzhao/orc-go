@@ -211,6 +211,16 @@ func TestStringTreeWriterCharVarcharMaxLength(t *testing.T) {
 		t.Fatal("expected WriteBatch error for StrBytes exceeding varchar(5)")
 	}
 
+	// Direct WriteString must also enforce maxLength.
+	sw, err := NewStringTreeWriter(CategoryVarchar, CompressionNone{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sw.maxLength = 5
+	if err := sw.WriteString("123456"); err == nil {
+		t.Fatal("expected direct WriteString to reject string exceeding maxLength")
+	}
+
 	if err := w.Close(); err != nil {
 		t.Fatal(err)
 	}

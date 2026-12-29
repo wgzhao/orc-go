@@ -52,11 +52,11 @@ func createTreeWriter(codec CompressionCodec, schema *TypeDescription, writers w
 		}
 	case CategoryVarchar, CategoryString, CategoryChar:
 		treeWriter, err = NewStringTreeWriter(category, codec)
-		if err == nil && (category == CategoryChar || category == CategoryVarchar) {
-			treeWriter.(*StringTreeWriter).maxLength = schema.maxLength
-		}
 		if err != nil {
 			return nil, err
+		}
+		if category == CategoryChar || category == CategoryVarchar {
+			treeWriter.(*StringTreeWriter).maxLength = schema.maxLength
 		}
 	case CategoryBinary:
 		treeWriter, err = NewBinaryTreeWriter(category, codec)
@@ -65,12 +65,10 @@ func createTreeWriter(codec CompressionCodec, schema *TypeDescription, writers w
 		}
 	case CategoryDecimal:
 		treeWriter, err = NewDecimalTreeWriter(category, codec)
-		if err == nil {
-			treeWriter.(*DecimalTreeWriter).precision = schema.precision
-		}
 		if err != nil {
 			return nil, err
 		}
+		treeWriter.(*DecimalTreeWriter).precision = schema.precision
 	case CategoryList:
 		if len(schema.children) != 1 {
 			return nil, fmt.Errorf("unexpected number of children for list column, expected 1 got %v", len(schema.children))

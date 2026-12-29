@@ -686,8 +686,7 @@ func NewStringTreeWriter(category Category, codec CompressionCodec) (*StringTree
 	return s, nil
 }
 
-// WriteString writes a string value to the StringTreeWriter returning an error if one occurs.
-func (s *StringTreeWriter) WriteString(value string) error {
+func (s *StringTreeWriter) writeStringUnchecked(value string) error {
 	if s.streamingDirect {
 		s.numValues++
 		return s.writeDirectValue(value)
@@ -702,6 +701,14 @@ func (s *StringTreeWriter) WriteString(value string) error {
 		}
 	}
 	return nil
+}
+
+// WriteString writes a string value to the StringTreeWriter returning an error if one occurs.
+func (s *StringTreeWriter) WriteString(value string) error {
+	if err := s.validateStringLength(value); err != nil {
+		return err
+	}
+	return s.writeStringUnchecked(value)
 }
 
 // WriteBytesValue writes a string column value from a byte slice, updating statistics
@@ -804,7 +811,7 @@ func (s *StringTreeWriter) Write(value interface{}) error {
 		if err := s.BaseTreeWriter.Write(value); err != nil {
 			return err
 		}
-		return s.WriteString(str)
+		return s.writeStringUnchecked(str)
 	}
 	return fmt.Errorf("expected string value, received: %T", value)
 }
