@@ -23,8 +23,8 @@ go get github.com/wgzhao/orc-go
 | Compression Kind | Codec Type             | Read | Write | Wire Format / Implementation                            |
 |------------------|------------------------|------|-------|---------------------------------------------------------|
 | `NONE`           | `orc.CompressionNone`  | ✓    | ✓     | Uncompressed                                            |
-| `ZLIB`           | `orc.CompressionZlib`  | ✓    | ✓     | Raw DEFLATE (`compress/flate`)                          |
-| `SNAPPY`         | `orc.CompressionSnappy`| ✓    | ✓     | Raw Snappy block (`github.com/golang/snappy`)           |
+| `ZLIB`           | `orc.CompressionZlib`  | ✓    | ✓     | Raw DEFLATE (`github.com/klauspost/compress/flate`)     |
+| `SNAPPY`         | `orc.CompressionSnappy`| ✓    | ✓     | Raw Snappy block (`github.com/klauspost/compress/snappy`) |
 | `LZ4`            | `orc.CompressionLz4`   | ✓    | ✓     | Raw LZ4 block (`github.com/pierrec/lz4/v4`)             |
 | `ZSTD`           | `orc.CompressionZstd`  | ✓    | ✓     | RFC 8878 Zstd frame (`github.com/klauspost/compress`)   |
 

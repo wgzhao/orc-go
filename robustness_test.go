@@ -2,13 +2,13 @@ package orc
 
 import (
 	"bytes"
-	"compress/flate"
 	"errors"
 	"io"
 	"math"
 	"os"
 	"testing"
 
+	"github.com/klauspost/compress/flate"
 	gproto "google.golang.org/protobuf/proto"
 
 	"github.com/wgzhao/orc-go/proto"

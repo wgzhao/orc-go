@@ -5,6 +5,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+
+- **Breaking**: Removed the embedded `sync.Mutex` from `BufferedWriter` (dropping promoted `Lock`/`Unlock` methods and per-method locking); `Writer` already serializes all stream access under `Writer.mu`, and external callers using `BufferedWriter` directly must synchronize externally.
+- Replaced stdlib `compress/flate`, `compress/gzip`, and `github.com/golang/snappy` with `github.com/klauspost/compress`, reusing compression buffers and pooling LZ4 compressors for higher write throughput and lower allocations.
+- Optimized write-path helpers: avoided `io.Copy` scratch buffers in `BufferedWriter.spill`, skipped unused per-row-index `currentStatistics` when `RowIndexStride == 0`, used `proto.Clone` for stripe statistics snapshots, and simplified `findClosestNumBits` with `math/bits.Len64`.
+
+### Removed
+
+- **Breaking**: Removed dead exported `Dictionary`, `NewDictionary`, and `(*Dictionary).Size` (`dictionary.go`).
+
 ## [v0.3.0] - 2026-12-28
 
 ### Added

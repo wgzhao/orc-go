@@ -269,6 +269,17 @@ func (w *Writer) initWriters() error {
 	if err != nil {
 		return err
 	}
+	if w.footer.GetRowIndexStride() == 0 {
+		type rowIndexStatsDisabler interface {
+			disableRowIndexStats()
+		}
+		_ = w.treeWriters.forEach(func(_ int, tw TreeWriter) error {
+			if d, ok := tw.(rowIndexStatsDisabler); ok {
+				d.disableRowIndexStats()
+			}
+			return nil
+		})
+	}
 	return nil
 }
 
@@ -551,15 +562,7 @@ func (w *Writer) writeStripe() error {
 	stripeColumnStats := stripeStatistics.statistics()
 	clonedColumnStats := make([]*proto.ColumnStatistics, len(stripeColumnStats))
 	for i, cs := range stripeColumnStats {
-		raw, err := gproto.Marshal(cs)
-		if err != nil {
-			return err
-		}
-		cloned := &proto.ColumnStatistics{}
-		if err := gproto.Unmarshal(raw, cloned); err != nil {
-			return err
-		}
-		clonedColumnStats[i] = cloned
+		clonedColumnStats[i] = gproto.Clone(cs).(*proto.ColumnStatistics)
 	}
 	w.metadata.StripeStats = append(w.metadata.StripeStats, &proto.StripeStatistics{
 		ColStats: clonedColumnStats,

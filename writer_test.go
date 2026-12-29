@@ -2,7 +2,6 @@ package orc
 
 import (
 	"bytes"
-	"compress/flate"
 	"fmt"
 	"io"
 	"math/big"
@@ -11,6 +10,8 @@ import (
 	"reflect"
 	"testing"
 	"time"
+
+	"github.com/klauspost/compress/flate"
 )
 
 type bytesSizedReaderAt struct {

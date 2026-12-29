@@ -2,14 +2,14 @@ package orc
 
 import (
 	"bytes"
-	"compress/flate"
 	"errors"
 	"fmt"
 	"io"
 	"runtime"
 	"sync"
 
-	"github.com/golang/snappy"
+	"github.com/klauspost/compress/flate"
+	"github.com/klauspost/compress/snappy"
 	"github.com/klauspost/compress/zstd"
 	"github.com/pierrec/lz4/v4"
 )
@@ -382,8 +382,10 @@ type CompressionSnappy struct {
 
 // Encoder implements the CompressionCodec interface.
 func (c CompressionSnappy) Encoder(w io.Writer) io.WriteCloser {
+	var dst []byte
 	return newBlockEncoder(w, c.BlockSize, func(src []byte) ([]byte, error) {
-		return snappy.Encode(nil, src), nil
+		dst = snappy.Encode(dst[:cap(dst)], src)
+		return dst, nil
 	})
 }
 
@@ -397,6 +399,12 @@ func (c CompressionSnappy) Decoder(r io.Reader) io.Reader {
 	}
 }
 
+var lz4CompressorPool = sync.Pool{
+	New: func() any {
+		return new(lz4.Compressor)
+	},
+}
+
 // CompressionLz4 implements the CompressionCodec for raw block LZ4 compression.
 type CompressionLz4 struct {
 	BlockSize int
@@ -404,10 +412,17 @@ type CompressionLz4 struct {
 
 // Encoder implements the CompressionCodec interface.
 func (c CompressionLz4) Encoder(w io.Writer) io.WriteCloser {
-	var comp lz4.Compressor
+	var dst []byte
 	return newBlockEncoder(w, c.BlockSize, func(src []byte) ([]byte, error) {
-		dst := make([]byte, lz4.CompressBlockBound(len(src)))
+		bound := lz4.CompressBlockBound(len(src))
+		if cap(dst) < bound {
+			dst = make([]byte, bound)
+		} else {
+			dst = dst[:bound]
+		}
+		comp := lz4CompressorPool.Get().(*lz4.Compressor)
 		n, err := comp.CompressBlock(src, dst)
+		lz4CompressorPool.Put(comp)
 		if err != nil {
 			return nil, err
 		}
@@ -515,12 +530,14 @@ func getZstdDecoder(concurrency int) (*zstd.Decoder, error) {
 
 // Encoder implements the CompressionCodec interface.
 func (c CompressionZstd) Encoder(w io.Writer) io.WriteCloser {
+	var dst []byte
 	return newBlockEncoder(w, c.BlockSize, func(src []byte) ([]byte, error) {
 		enc, err := getZstdEncoder(c.Level, c.Concurrency)
 		if err != nil {
 			return nil, err
 		}
-		return enc.EncodeAll(src, make([]byte, 0, len(src))), nil
+		dst = enc.EncodeAll(src, dst[:0])
+		return dst, nil
 	})
 }
 

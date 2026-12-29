@@ -2,7 +2,6 @@ package orc
 
 import (
 	"bytes"
-	"compress/flate"
 	"encoding/json"
 	"errors"
 	"io"
@@ -11,6 +10,8 @@ import (
 	"math/rand"
 	"reflect"
 	"testing"
+
+	"github.com/klauspost/compress/flate"
 
 	"github.com/wgzhao/orc-go/proto"
 )

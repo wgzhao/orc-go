@@ -2,7 +2,6 @@ package orc
 
 import (
 	"bufio"
-	"compress/gzip"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -15,6 +14,8 @@ import (
 	"testing"
 	"time"
 	_ "time/tzdata"
+
+	"github.com/klauspost/compress/gzip"
 )
 
 func TestReadExamples(t *testing.T) {
