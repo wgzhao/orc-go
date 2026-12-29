@@ -2,6 +2,7 @@ package orc
 
 import (
 	"io"
+	"math/bits"
 )
 
 const (
@@ -264,12 +265,7 @@ func percentileBits(data []int64, offset int, length int, p float64) int {
 }
 
 func findClosestNumBits(value int64) int {
-	var count int
-	for value != 0 {
-		count++
-		value = int64(uint64(value) >> 1)
-	}
-	return getClosestFixedBits(count)
+	return getClosestFixedBits(bits.Len64(uint64(value)))
 }
 
 func writeInts(input []int64, offset int, l int, bitSize int, w io.ByteWriter) error {

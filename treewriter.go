@@ -85,7 +85,14 @@ func (b *BaseTreeWriter) positions() []uint64 {
 	return positions
 }
 
+func (b *BaseTreeWriter) disableRowIndexStats() {
+	b.currentStatistics = nil
+}
+
 func (b *BaseTreeWriter) RecordPositions() {
+	if b.currentStatistics == nil {
+		return
+	}
 	b.indexEntries = append(b.indexEntries, &proto.RowIndexEntry{
 		Positions:  b.positions(),
 		Statistics: b.currentStatistics.Statistics(),
@@ -120,7 +127,9 @@ func (b *BaseTreeWriter) writePresent(isNull bool) error {
 // recordNull updates both statistics and the isPresent stream for a null value.
 func (b *BaseTreeWriter) recordNull() error {
 	b.statistics.Add(nil)
-	b.currentStatistics.Add(nil)
+	if b.currentStatistics != nil {
+		b.currentStatistics.Add(nil)
+	}
 	return b.writePresent(true)
 }
 
@@ -129,7 +138,9 @@ func (b *BaseTreeWriter) recordNull() error {
 func (b *BaseTreeWriter) Write(i interface{}) error {
 	// Add the value to the statistics
 	b.statistics.Add(i)
-	b.currentStatistics.Add(i)
+	if b.currentStatistics != nil {
+		b.currentStatistics.Add(i)
+	}
 	// If no nulls have been received yet, increment the numValues count.
 	if !b.hasNull {
 		b.numValues++
@@ -724,10 +735,12 @@ func (s *StringTreeWriter) WriteBytesValue(value []byte) error {
 	} else {
 		s.statistics.Add(string(value))
 	}
-	if ss, ok := s.currentStatistics.(*StringStatistics); ok {
-		ss.AddBytes(value)
-	} else {
-		s.currentStatistics.Add(string(value))
+	if s.currentStatistics != nil {
+		if ss, ok := s.currentStatistics.(*StringStatistics); ok {
+			ss.AddBytes(value)
+		} else {
+			s.currentStatistics.Add(string(value))
+		}
 	}
 	if err := s.writePresent(false); err != nil {
 		return err

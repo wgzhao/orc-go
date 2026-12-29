@@ -1,7 +1,6 @@
 package main
 
 import (
-	"compress/flate"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -13,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/klauspost/compress/flate"
 	"github.com/wgzhao/orc-go"
 	"github.com/wgzhao/orc-go/proto"
 )

@@ -2,7 +2,7 @@ package orc
 
 import (
 	"bytes"
-	"compress/flate"
+	"github.com/klauspost/compress/flate"
 	"encoding/json"
 	"errors"
 	"io"

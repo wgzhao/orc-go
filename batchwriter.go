@@ -72,17 +72,23 @@ func (w *Writer) WriteBatch(numRows int, cols []ColumnData) error {
 		recordPresent(bool)
 	}
 	rootStat, okStat := root.statistics.(presentRecorder)
-	rootCurStat, okCurStat := root.currentStatistics.(presentRecorder)
+	var rootCurStat presentRecorder
+	var okCurStat bool
+	if root.currentStatistics != nil {
+		rootCurStat, okCurStat = root.currentStatistics.(presentRecorder)
+	}
 	for i := 0; i < numRows; i++ {
 		if okStat {
 			rootStat.recordPresent(true)
 		} else {
 			root.statistics.Add(true)
 		}
-		if okCurStat {
-			rootCurStat.recordPresent(true)
-		} else {
-			root.currentStatistics.Add(true)
+		if root.currentStatistics != nil {
+			if okCurStat {
+				rootCurStat.recordPresent(true)
+			} else {
+				root.currentStatistics.Add(true)
+			}
 		}
 		if err := root.writePresent(false); err != nil {
 			return err
@@ -411,7 +417,11 @@ func writeColumnBatch(tw TreeWriter, numRows int, col *ColumnData) error {
 			return fmt.Errorf("Ints slice length %d < numRows %d", len(col.Ints), numRows)
 		}
 		stat, isIntStat := w.statistics.(*IntegerStatistics)
-		curStat, isCurIntStat := w.currentStatistics.(*IntegerStatistics)
+		var curStat *IntegerStatistics
+		var isCurIntStat bool
+		if w.currentStatistics != nil {
+			curStat, isCurIntStat = w.currentStatistics.(*IntegerStatistics)
+		}
 		for row := 0; row < numRows; row++ {
 			if isNullAt(col.Valid, row) {
 				if err := w.recordNull(); err != nil {
@@ -425,10 +435,12 @@ func writeColumnBatch(tw TreeWriter, numRows int, col *ColumnData) error {
 			} else {
 				w.statistics.Add(v)
 			}
-			if isCurIntStat {
-				curStat.AddInt64(v)
-			} else {
-				w.currentStatistics.Add(v)
+			if w.currentStatistics != nil {
+				if isCurIntStat {
+					curStat.AddInt64(v)
+				} else {
+					w.currentStatistics.Add(v)
+				}
 			}
 			if err := w.writePresent(false); err != nil {
 				return err
@@ -464,7 +476,11 @@ func writeColumnBatch(tw TreeWriter, numRows int, col *ColumnData) error {
 			recordPresent(bool)
 		}
 		stat, okStat := w.statistics.(presentRecorder)
-		curStat, okCurStat := w.currentStatistics.(presentRecorder)
+		var curStat presentRecorder
+		var okCurStat bool
+		if w.currentStatistics != nil {
+			curStat, okCurStat = w.currentStatistics.(presentRecorder)
+		}
 		if w.bytesPerValue == 8 {
 			byt := w.buf[:8]
 			for row := 0; row < numRows; row++ {
@@ -480,10 +496,12 @@ func writeColumnBatch(tw TreeWriter, numRows int, col *ColumnData) error {
 				} else {
 					w.statistics.Add(v)
 				}
-				if okCurStat {
-					curStat.recordPresent(true)
-				} else {
-					w.currentStatistics.Add(v)
+				if w.currentStatistics != nil {
+					if okCurStat {
+						curStat.recordPresent(true)
+					} else {
+						w.currentStatistics.Add(v)
+					}
 				}
 				if err := w.writePresent(false); err != nil {
 					return err
@@ -509,10 +527,12 @@ func writeColumnBatch(tw TreeWriter, numRows int, col *ColumnData) error {
 			} else {
 				w.statistics.Add(v)
 			}
-			if okCurStat {
-				curStat.recordPresent(true)
-			} else {
-				w.currentStatistics.Add(v)
+			if w.currentStatistics != nil {
+				if okCurStat {
+					curStat.recordPresent(true)
+				} else {
+					w.currentStatistics.Add(v)
+				}
 			}
 			if err := w.writePresent(false); err != nil {
 				return err
@@ -529,7 +549,11 @@ func writeColumnBatch(tw TreeWriter, numRows int, col *ColumnData) error {
 			return fmt.Errorf("Bools slice length %d < numRows %d", len(col.Bools), numRows)
 		}
 		stat, isBoolStat := w.statistics.(*BucketStatistics)
-		curStat, isCurBoolStat := w.currentStatistics.(*BucketStatistics)
+		var curStat *BucketStatistics
+		var isCurBoolStat bool
+		if w.currentStatistics != nil {
+			curStat, isCurBoolStat = w.currentStatistics.(*BucketStatistics)
+		}
 		for row := 0; row < numRows; row++ {
 			if isNullAt(col.Valid, row) {
 				if err := w.recordNull(); err != nil {
@@ -543,10 +567,12 @@ func writeColumnBatch(tw TreeWriter, numRows int, col *ColumnData) error {
 			} else {
 				w.statistics.Add(v)
 			}
-			if isCurBoolStat {
-				curStat.AddBool(v)
-			} else {
-				w.currentStatistics.Add(v)
+			if w.currentStatistics != nil {
+				if isCurBoolStat {
+					curStat.AddBool(v)
+				} else {
+					w.currentStatistics.Add(v)
+				}
 			}
 			if err := w.writePresent(false); err != nil {
 				return err
@@ -637,7 +663,11 @@ func writeColumnBatch(tw TreeWriter, numRows int, col *ColumnData) error {
 			return fmt.Errorf("Times slice length %d < numRows %d", len(col.Times), numRows)
 		}
 		stat, isTsStat := w.statistics.(*TimestampStatistics)
-		curStat, isCurTsStat := w.currentStatistics.(*TimestampStatistics)
+		var curStat *TimestampStatistics
+		var isCurTsStat bool
+		if w.currentStatistics != nil {
+			curStat, isCurTsStat = w.currentStatistics.(*TimestampStatistics)
+		}
 		for row := 0; row < numRows; row++ {
 			if isNullAt(col.Valid, row) {
 				if err := w.recordNull(); err != nil {
@@ -651,10 +681,12 @@ func writeColumnBatch(tw TreeWriter, numRows int, col *ColumnData) error {
 			} else {
 				w.statistics.Add(t)
 			}
-			if isCurTsStat {
-				curStat.AddTime(t)
-			} else {
-				w.currentStatistics.Add(t)
+			if w.currentStatistics != nil {
+				if isCurTsStat {
+					curStat.AddTime(t)
+				} else {
+					w.currentStatistics.Add(t)
+				}
 			}
 			if err := w.writePresent(false); err != nil {
 				return err
