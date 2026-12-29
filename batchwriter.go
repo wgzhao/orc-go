@@ -58,6 +58,14 @@ func (w *Writer) WriteBatch(numRows int, cols []ColumnData) error {
 		return fmt.Errorf("wrong number of columns, expected: %d, got: %d", len(root.children), len(cols))
 	}
 
+	// Validate all columns upfront so a failed batch never leaves the writer
+	// partially mutated or column-misaligned.
+	for colIdx, child := range root.children {
+		if err := validateColumnBatch(child, numRows, &cols[colIdx]); err != nil {
+			return fmt.Errorf("column %d: %w", colIdx, err)
+		}
+	}
+
 	// Update root struct present stream and stats for all rows in this batch.
 	type presentRecorder interface {
 		recordPresent(bool)
@@ -90,6 +98,83 @@ func (w *Writer) WriteBatch(numRows int, cols []ColumnData) error {
 	w.totalRows += uint64(numRows)
 	if w.treeWriters.size() >= w.stripeTargetSize || int64(w.stripeRows) >= w.stripeTargetRowCount {
 		return w.writeStripe()
+	}
+	return nil
+}
+
+func validateColumnBatch(tw TreeWriter, numRows int, col *ColumnData) error {
+	if len(col.Valid) > 0 && len(col.Valid) < numRows {
+		return fmt.Errorf("Valid slice length %d < numRows %d", len(col.Valid), numRows)
+	}
+	switch w := tw.(type) {
+	case *IntegerTreeWriter, *ByteTreeWriter:
+		if len(col.Ints) < numRows {
+			return fmt.Errorf("Ints slice length %d < numRows %d", len(col.Ints), numRows)
+		}
+	case *FloatTreeWriter:
+		if len(col.Floats) < numRows {
+			return fmt.Errorf("Floats slice length %d < numRows %d", len(col.Floats), numRows)
+		}
+	case *BooleanTreeWriter:
+		if len(col.Bools) < numRows {
+			return fmt.Errorf("Bools slice length %d < numRows %d", len(col.Bools), numRows)
+		}
+	case *StringTreeWriter:
+		if len(col.StrOffsets) >= numRows+1 {
+			dataLen := len(col.StrBytes)
+			offs := col.StrOffsets
+			for row := 0; row < numRows; row++ {
+				if isNullAt(col.Valid, row) {
+					continue
+				}
+				start, end := int(offs[row]), int(offs[row+1])
+				if start < 0 || end < start || end > dataLen {
+					return fmt.Errorf("invalid string offsets [%d:%d] for buffer len %d at row %d", start, end, dataLen, row)
+				}
+			}
+			return nil
+		}
+		if len(col.Strings) < numRows {
+			return fmt.Errorf("string column requires either StrOffsets (len >= %d) or Strings (len >= %d)", numRows+1, numRows)
+		}
+	case *BinaryTreeWriter:
+		if len(col.StrOffsets) >= numRows+1 {
+			dataLen := len(col.StrBytes)
+			offs := col.StrOffsets
+			for row := 0; row < numRows; row++ {
+				if isNullAt(col.Valid, row) {
+					continue
+				}
+				start, end := int(offs[row]), int(offs[row+1])
+				if start < 0 || end < start || end > dataLen {
+					return fmt.Errorf("invalid binary offsets [%d:%d] for buffer len %d at row %d", start, end, dataLen, row)
+				}
+			}
+			return nil
+		}
+		if len(col.Bytes) < numRows {
+			return fmt.Errorf("Bytes slice length %d < numRows %d", len(col.Bytes), numRows)
+		}
+	case *TimestampTreeWriter, *DateTreeWriter:
+		if len(col.Times) < numRows {
+			return fmt.Errorf("Times slice length %d < numRows %d", len(col.Times), numRows)
+		}
+	case *DecimalTreeWriter:
+		if len(col.Decimals) < numRows {
+			return fmt.Errorf("Decimals slice length %d < numRows %d", len(col.Decimals), numRows)
+		}
+		for row := 0; row < numRows; row++ {
+			if isNullAt(col.Valid, row) {
+				continue
+			}
+			if err := w.validateDecimal(col.Decimals[row]); err != nil {
+				return err
+			}
+		}
+	default:
+		if len(col.Values) < numRows {
+			return fmt.Errorf("Values slice length %d < numRows %d for %T", len(col.Values), numRows, tw)
+		}
 	}
 	return nil
 }

@@ -3,6 +3,7 @@ package orc
 import (
 	"bytes"
 	"fmt"
+	"strconv"
 	"strings"
 	"sync"
 	"unicode"
@@ -140,7 +141,7 @@ func (s *stringPosition) parseName() (string, error) {
 	start := s.position
 	for s.position < s.length {
 		ch := []rune(s.value)[s.position]
-		if (!unicode.IsLetter(ch) && !unicode.IsDigit(ch)) && ch != ',' && ch != '_' {
+		if !unicode.IsLetter(ch) && !unicode.IsDigit(ch) && ch != '_' {
 			break
 		}
 		s.position++
@@ -301,7 +302,9 @@ func (s *stringPosition) parseType() (*TypeDescription, error) {
 		if err != nil {
 			return nil, err
 		}
-		result.children = append(result.children, k)
+		if err := result.addChild(k); err != nil {
+			return nil, err
+		}
 		err = s.requireChar('>')
 		if err != nil {
 			return nil, err
@@ -315,7 +318,9 @@ func (s *stringPosition) parseType() (*TypeDescription, error) {
 		if err != nil {
 			return nil, err
 		}
-		result.children = append(result.children, t)
+		if err := result.addChild(t); err != nil {
+			return nil, err
+		}
 		err = s.requireChar(',')
 		if err != nil {
 			return nil, err
@@ -324,7 +329,9 @@ func (s *stringPosition) parseType() (*TypeDescription, error) {
 		if err != nil {
 			return nil, err
 		}
-		result.children = append(result.children, t)
+		if err := result.addChild(t); err != nil {
+			return nil, err
+		}
 		err = s.requireChar('>')
 		if err != nil {
 			return nil, err
@@ -630,15 +637,13 @@ func (t *TypeDescription) printJSONToBuffer(prefix string, buf *bytes.Buffer, in
 	case CategoryStruct.name:
 		buf.WriteString(", \"fields\": {")
 		for i, child := range t.children {
-			child.printJSONToBuffer("\""+t.fieldNames[i]+"\": ", buf, indent)
+			child.printJSONToBuffer(strconv.Quote(t.fieldNames[i])+": ", buf, indent)
 			if i != len(t.children)-1 {
 				buf.WriteString(`,`)
 			}
 		}
 		buf.WriteString(`}`)
-		break
 	default:
-		break
 	}
 	buf.WriteString(`}`)
 }
@@ -658,19 +663,19 @@ func (t *TypeDescription) MarshalJSON() ([]byte, error) {
 func (t *TypeDescription) GetField(fieldName string) (*TypeDescription, error) {
 	fieldNames := strings.Split(fieldName, ".")
 	root := fieldNames[0]
+	if len(fieldNames) == 1 && (root == "" || root == "*") {
+		return t, nil
+	}
+	if len(t.fieldNames) != len(t.children) {
+		return nil, fmt.Errorf("no field with name: %s", fieldName)
+	}
 	if len(fieldNames) == 1 {
-		if root == "" || root == "*" {
-			return t, nil
-		}
-		if len(t.fieldNames) != len(t.children) {
-			return nil, fmt.Errorf("no field with name: %s", fieldName)
-		}
 		for i, child := range t.children {
 			if t.fieldNames[i] == root {
 				return child, nil
 			}
 		}
-
+		return nil, fmt.Errorf("no field with name: %s", fieldName)
 	}
 	for i, child := range t.children {
 		if t.fieldNames[i] == root {

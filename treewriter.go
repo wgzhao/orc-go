@@ -269,40 +269,41 @@ func (w *IntegerTreeWriter) WriteInt(value int64) error {
 	return w.IntegerWriter.WriteInt(value)
 }
 
-// Write writes a value returning an error if one occurs. It accepts any form of
-// integer or a nil value for writing nulls to the stream. Any other types will
-// return an error.
+// Write writes a value returning an error if one occurs. It accepts any signed
+// integer or a nil value for writing nulls to the stream. Any other types or
+// out-of-range values for the column category will return an error.
 func (w *IntegerTreeWriter) Write(value interface{}) error {
+	var val int64
 	switch t := value.(type) {
 	case nil:
-		// If the value is nil, return with no error. The value is null
-		// and a false value will have been written to the present stream.
-		// First write the value to the present column.
-		if err := w.BaseTreeWriter.Write(value); err != nil {
-			return err
-		}
-		return nil
-	case int:
-		// First write the value to the present column.
-		if err := w.BaseTreeWriter.Write(int64(t)); err != nil {
-			return err
-		}
-		return w.WriteInt(int64(t))
+		return w.BaseTreeWriter.Write(nil)
+	case int8:
+		val = int64(t)
+	case int16:
+		val = int64(t)
 	case int32:
-		// First write the value to the present column.
-		if err := w.BaseTreeWriter.Write(int64(t)); err != nil {
-			return err
-		}
-		return w.WriteInt(int64(t))
+		val = int64(t)
 	case int64:
-		// First write the value to the present column.
-		if err := w.BaseTreeWriter.Write(t); err != nil {
-			return err
-		}
-		return w.WriteInt(t)
+		val = t
+	case int:
+		val = int64(t)
 	default:
 		return fmt.Errorf("cannot write %T to integer column type", t)
 	}
+	switch w.category {
+	case CategoryShort:
+		if val < math.MinInt16 || val > math.MaxInt16 {
+			return fmt.Errorf("value %d out of range for smallint column", val)
+		}
+	case CategoryInt:
+		if val < math.MinInt32 || val > math.MaxInt32 {
+			return fmt.Errorf("value %d out of range for int column", val)
+		}
+	}
+	if err := w.BaseTreeWriter.Write(val); err != nil {
+		return err
+	}
+	return w.WriteInt(val)
 }
 
 // Close closes the underlying writers returning an error if one occurs.
@@ -522,16 +523,51 @@ func NewFloatTreeWriter(category Category, codec CompressionCodec, bytesPerValue
 
 // Write writes a float or double value returning an error if one occurs.
 func (f *FloatTreeWriter) Write(value interface{}) error {
-	if err := f.BaseTreeWriter.Write(value); err != nil {
-		return err
-	}
 	if value == nil {
-		return nil
+		return f.BaseTreeWriter.Write(nil)
 	}
 	if f.bytesPerValue == 8 {
-		return f.WriteDouble(value)
+		var fval float64
+		switch t := value.(type) {
+		case float64:
+			fval = t
+		case Double:
+			fval = float64(t)
+		default:
+			return fmt.Errorf("expected float64 value, received: %T", value)
+		}
+		if err := f.BaseTreeWriter.Write(fval); err != nil {
+			return err
+		}
+		return f.writeDoubleValue(fval)
 	}
-	return f.WriteFloat(value)
+	var fval float32
+	switch t := value.(type) {
+	case float32:
+		fval = t
+	case Float:
+		fval = float32(t)
+	default:
+		return fmt.Errorf("expected float32 value, received: %T", value)
+	}
+	if err := f.BaseTreeWriter.Write(fval); err != nil {
+		return err
+	}
+	return f.writeFloatValue(fval)
+}
+
+func (f *FloatTreeWriter) writeDoubleValue(fval float64) error {
+	byt := f.buf[:8]
+	binary.LittleEndian.PutUint64(byt, math.Float64bits(fval))
+	_, err := f.BufferedWriter.Write(byt)
+	return err
+}
+
+func (f *FloatTreeWriter) writeFloatValue(fval float32) error {
+	byt := f.buf[:4]
+	binary.LittleEndian.PutUint32(byt, math.Float32bits(fval))
+	_, err := f.BufferedWriter.Write(byt)
+	return err
 }
 
 func (f *FloatTreeWriter) WriteDouble(value interface{}) error {
@@ -544,13 +580,7 @@ func (f *FloatTreeWriter) WriteDouble(value interface{}) error {
 	default:
 		return fmt.Errorf("expected float64 value, received: %T", value)
 	}
-	byt := f.buf[:8]
-	binary.LittleEndian.PutUint64(byt, math.Float64bits(fval))
-	_, err := f.BufferedWriter.Write(byt)
-	if err != nil {
-		return err
-	}
-	return nil
+	return f.writeDoubleValue(fval)
 }
 
 func (f *FloatTreeWriter) WriteFloat(value interface{}) error {
@@ -563,13 +593,7 @@ func (f *FloatTreeWriter) WriteFloat(value interface{}) error {
 	default:
 		return fmt.Errorf("expected float32 value, received: %T", value)
 	}
-	byt := f.buf[:4]
-	binary.LittleEndian.PutUint32(byt, math.Float32bits(fval))
-	_, err := f.BufferedWriter.Write(byt)
-	if err != nil {
-		return err
-	}
-	return nil
+	return f.writeFloatValue(fval)
 }
 
 func (f *FloatTreeWriter) Close() error {
@@ -1614,15 +1638,19 @@ func (w *DecimalTreeWriter) validateDecimal(d Decimal) error {
 	return nil
 }
 
+func (w *DecimalTreeWriter) writeDecimalUnchecked(d Decimal) error {
+	if err := encodeBase128Varint(w.data, d.Int); err != nil {
+		return err
+	}
+	return w.secondaryIntWriter.WriteInt(d.Scale)
+}
+
 // WriteDecimal writes a single Decimal value to the DATA and SECONDARY streams.
 func (w *DecimalTreeWriter) WriteDecimal(d Decimal) error {
 	if err := w.validateDecimal(d); err != nil {
 		return err
 	}
-	if err := encodeBase128Varint(w.data, d.Int); err != nil {
-		return err
-	}
-	return w.secondaryIntWriter.WriteInt(d.Scale)
+	return w.writeDecimalUnchecked(d)
 }
 
 // Write writes a Decimal, *Decimal, or nil value to the Decimal column.
@@ -1637,7 +1665,7 @@ func (w *DecimalTreeWriter) Write(value interface{}) error {
 		if err := w.BaseTreeWriter.Write(v); err != nil {
 			return err
 		}
-		return w.WriteDecimal(v)
+		return w.writeDecimalUnchecked(v)
 	case *Decimal:
 		if v == nil {
 			return w.BaseTreeWriter.Write(nil)
@@ -1648,7 +1676,7 @@ func (w *DecimalTreeWriter) Write(value interface{}) error {
 		if err := w.BaseTreeWriter.Write(*v); err != nil {
 			return err
 		}
-		return w.WriteDecimal(*v)
+		return w.writeDecimalUnchecked(*v)
 	default:
 		return fmt.Errorf("expected Decimal, *Decimal or nil value, received: %T", value)
 	}
