@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v0.5.0] - 2026-12-29
+
 ### Added
 
 - Implemented `DoubleStatistics` (`float`/`double`), `DateStatistics` (`date`), `DecimalStatistics` (`decimal`), and `BinaryStatistics` (`binary`) column statistics for both `Writer.Write` and `Writer.WriteBatch`.
@@ -18,12 +20,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Breaking**: Removed the embedded `sync.Mutex` from `BufferedWriter` (dropping promoted `Lock`/`Unlock` methods and per-method locking); `Writer` already serializes all stream access under `Writer.mu`, and external callers using `BufferedWriter` directly must synchronize externally.
 - Replaced stdlib `compress/flate`, `compress/gzip`, and `github.com/golang/snappy` with `github.com/klauspost/compress`, reusing compression buffers and pooling LZ4 compressors for higher write throughput and lower allocations.
+- Unified the `TreeReader` contract (`Next()` decodes and caches each row; `Value()` and typed getters are pure accessors), added a `Cursor.Scan` fast path, buffered stream wrapping, and a `readExactBytes` fast path.
 - Optimized write-path and read-path helpers: avoided `io.Copy` scratch buffers in `BufferedWriter.spill`, skipped unused per-row-index `currentStatistics` when `RowIndexStride == 0`, used `proto.Clone` for stripe statistics snapshots, simplified `findClosestNumBits` with `math/bits.Len64`, stack-allocated the `percentileBits` histogram, switched `StringTreeWriter` dictionary buffering to `[]int32` indices, eliminated `nextByte` pointer escapes in RLE readers, closed `CompressionZlibDecoder`'s `flateReader` on EOF, errors, and `Close`, and cleaned up unused struct fields in `Reader`/`Writer`.
 - Improved `TimestampStatistics` millisecond rounding to use exact nanosecond precision without redundant UTC conversion.
+
+### Fixed
+
+- Enforced `CHAR`/`VARCHAR` `maxLength` validation with upfront whole-row validation in `Writer.Write` so rejected rows do not partially mutate streams or misalign subsequent rows.
+- Fixed P0/P1 correctness and safety issues across RLEv2 decoding/encoding, integer/string/decimal statistics overflow guards, `StringStatistics` unbounded-max preservation across `Add`/`AddBytes`/`Merge`, `DecimalStatistics` nil-mantissa null recording, `FloatTreeReader` clean `io.EOF` vs truncated-stream error handling, `Cursor.Row()` slice isolation, `TypeDescription.ToJSON` escaping, and multi-stripe `Cursor`/`Merge` edge cases.
 
 ### Removed
 
 - **Breaking**: Removed dead exported `Dictionary`, `NewDictionary`, and `(*Dictionary).Size` (`dictionary.go`).
+
+## [v0.4.0] - 2026-12-29
+
+### Added
+
+- Added columnar `Writer.WriteBatch` API (`ColumnData`) and capped string dictionary memory to prevent unbounded growth on high-cardinality columns.
+- Added the `orc-tools` CLI (`tools/orc-tools`, migrated from Apache ORC Java) and automated cross-platform release builds.
+- Added test coverage across all official ORC example fixtures.
+
+### Fixed
+
+- Handled optional streams and `StripeFooter.writerTimezone` normalization in `Reader`.
 
 ## [v0.3.0] - 2026-12-28
 
