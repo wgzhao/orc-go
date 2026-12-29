@@ -382,8 +382,10 @@ func (r *Reader) createSchemaAt(types []*proto.Type, rootColumn, depth int, visi
 			}
 		}
 		return td, nil
-	case proto.Type_TIMESTAMP, proto.Type_TIMESTAMP_INSTANT:
+	case proto.Type_TIMESTAMP:
 		return NewTypeDescription(SetCategory(CategoryTimestamp))
+	case proto.Type_TIMESTAMP_INSTANT:
+		return NewTypeDescription(SetCategory(CategoryTimestampInstant))
 	case proto.Type_DATE:
 		return NewTypeDescription(SetCategory(CategoryDate))
 	case proto.Type_LIST:

@@ -25,7 +25,7 @@ func NewColumnStatistics(category Category) ColumnStatistics {
 		return NewStringStatistics()
 	case CategoryBoolean:
 		return NewBucketStatistics()
-	case CategoryTimestamp:
+	case CategoryTimestamp, CategoryTimestampInstant:
 		return NewTimestampStatistics()
 	case CategoryDate:
 		return NewDateStatistics()
@@ -546,7 +546,7 @@ func (s *StringStatistics) currentMax() (val string, ok bool) {
 
 func (s *StringStatistics) updateMin(val string) {
 	cur, hasCur := s.currentMin()
-	if !s.minSet || !hasCur || val < cur {
+	if (!s.minSet && !hasCur) || (hasCur && val < cur) {
 		s.minSet = true
 		if len(val) <= maxStringStatLength {
 			v := val
@@ -562,7 +562,7 @@ func (s *StringStatistics) updateMin(val string) {
 
 func (s *StringStatistics) updateMax(val string) {
 	cur, hasCur := s.currentMax()
-	if !s.maxSet || !hasCur || val > cur {
+	if (!s.maxSet && !hasCur) || (hasCur && val > cur) {
 		s.maxSet = true
 		if len(val) <= maxStringStatLength {
 			v := val
@@ -592,23 +592,31 @@ func (s *StringStatistics) Merge(other ColumnStatistics) {
 			s.updateMin(*ss.StringStatistics.Minimum)
 		} else if ss.StringStatistics.LowerBound != nil {
 			cur, hasCur := s.currentMin()
-			if !s.minSet || !hasCur || *ss.StringStatistics.LowerBound <= cur {
+			if (!s.minSet && !hasCur) || (hasCur && *ss.StringStatistics.LowerBound <= cur) {
 				v := *ss.StringStatistics.LowerBound
 				s.StringStatistics.Minimum = nil
 				s.StringStatistics.LowerBound = &v
 				s.minSet = true
 			}
+		} else if ss.minSet || ss.GetNumberOfValues() > 0 {
+			s.StringStatistics.Minimum = nil
+			s.StringStatistics.LowerBound = nil
+			s.minSet = true
 		}
 		if ss.StringStatistics.Maximum != nil {
 			s.updateMax(*ss.StringStatistics.Maximum)
 		} else if ss.StringStatistics.UpperBound != nil {
 			cur, hasCur := s.currentMax()
-			if !s.maxSet || !hasCur || *ss.StringStatistics.UpperBound >= cur {
+			if (!s.maxSet && !hasCur) || (hasCur && *ss.StringStatistics.UpperBound >= cur) {
 				v := *ss.StringStatistics.UpperBound
 				s.StringStatistics.Maximum = nil
 				s.StringStatistics.UpperBound = &v
 				s.maxSet = true
 			}
+		} else if ss.maxSet || ss.GetNumberOfValues() > 0 {
+			s.StringStatistics.Maximum = nil
+			s.StringStatistics.UpperBound = nil
+			s.maxSet = true
 		}
 		if ss.sumOverflow || (ss.StringStatistics.Sum == nil && ss.GetNumberOfValues() > 0) {
 			s.sumOverflow = true
@@ -617,6 +625,12 @@ func (s *StringStatistics) Merge(other ColumnStatistics) {
 			s.addSum(*ss.StringStatistics.Sum)
 		}
 	} else if ss.GetNumberOfValues() > 0 {
+		s.StringStatistics.Minimum = nil
+		s.StringStatistics.LowerBound = nil
+		s.StringStatistics.Maximum = nil
+		s.StringStatistics.UpperBound = nil
+		s.minSet = true
+		s.maxSet = true
 		s.sumOverflow = true
 		s.StringStatistics.Sum = nil
 	}
@@ -635,10 +649,10 @@ func (s *StringStatistics) Add(value interface{}) {
 // AddBytes updates string statistics from a byte slice without allocating
 // unless the value establishes a new minimum or maximum.
 func (s *StringStatistics) AddBytes(val []byte) {
-	if cur, hasCur := s.currentMax(); !s.maxSet || !hasCur || string(val) > cur {
+	if cur, hasCur := s.currentMax(); (!s.maxSet && !hasCur) || (hasCur && string(val) > cur) {
 		s.updateMax(string(val))
 	}
-	if cur, hasCur := s.currentMin(); !s.minSet || !hasCur || string(val) < cur {
+	if cur, hasCur := s.currentMin(); (!s.minSet && !hasCur) || (hasCur && string(val) < cur) {
 		s.updateMin(string(val))
 	}
 	s.addSum(int64(len(val)))
@@ -918,7 +932,7 @@ func (d *DecimalStatistics) ensureBoundsLoaded() {
 
 func (d *DecimalStatistics) AddDecimal(val Decimal) {
 	if val.Int == nil {
-		d.recordPresent(true)
+		d.recordPresent(false)
 		return
 	}
 	d.ensureBoundsLoaded()

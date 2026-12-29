@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"io"
+	"time"
 
 	"github.com/wgzhao/orc-go/proto"
 )
@@ -87,6 +88,14 @@ func createTreeReader(schema *TypeDescription, s *Stripe) (TreeReader, error) {
 			optionalStream(s, id, proto.Stream_SECONDARY),
 			encoding,
 			loc,
+		)
+	case CategoryTimestampInstant:
+		return newTimestampTreeReader(
+			s.get(streamName{id, proto.Stream_PRESENT}),
+			optionalStream(s, id, proto.Stream_DATA),
+			optionalStream(s, id, proto.Stream_SECONDARY),
+			encoding,
+			time.UTC,
 		)
 	case CategoryBinary:
 		return NewBinaryTreeReader(

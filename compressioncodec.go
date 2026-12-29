@@ -169,15 +169,14 @@ func (c *CompressionZlibDecoder) Read(p []byte) (int, error) {
 	for {
 		if c.decoded == nil {
 			if err := c.readHeader(); err != nil {
-				if err == io.EOF {
-					_ = c.Close()
-				}
+				_ = c.Close()
 				return 0, err
 			}
 		}
 		n, err := c.decoded.Read(p)
 		c.chunkRead += n
 		if c.chunkRead > maxChunkLength {
+			_ = c.Close()
 			return 0, fmt.Errorf("decompressed chunk exceeds limit of %d bytes", maxChunkLength)
 		}
 		if err == io.EOF {
@@ -186,6 +185,9 @@ func (c *CompressionZlibDecoder) Read(p []byte) (int, error) {
 				return n, nil
 			}
 			continue
+		}
+		if err != nil {
+			_ = c.Close()
 		}
 		return n, err
 	}
