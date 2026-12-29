@@ -2,6 +2,7 @@ package orc
 
 import (
 	"bytes"
+	"io"
 	"math/big"
 	"reflect"
 	"testing"
@@ -96,9 +97,32 @@ func TestFloatTreeReaderTruncatedAndErrorStopsNext(t *testing.T) {
 	if fr.Next() {
 		t.Fatal("expected subsequent Next() = false after error")
 	}
+
+	// Empty data stream (0 bytes) on a present row must normalize io.EOF to io.ErrUnexpectedEOF.
+	emptyFloat, err := NewFloatTreeReader(4, nil, bytes.NewReader(nil), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if emptyFloat.Next() {
+		t.Fatal("expected Next() = false on empty float stream")
+	}
+	if emptyFloat.Err() != io.ErrUnexpectedEOF {
+		t.Fatalf("empty float Err() = %v, want %v", emptyFloat.Err(), io.ErrUnexpectedEOF)
+	}
+
+	emptyDouble, err := NewFloatTreeReader(8, nil, bytes.NewReader(nil), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if emptyDouble.Next() {
+		t.Fatal("expected Next() = false on empty double stream")
+	}
+	if emptyDouble.Err() != io.ErrUnexpectedEOF {
+		t.Fatalf("empty double Err() = %v, want %v", emptyDouble.Err(), io.ErrUnexpectedEOF)
+	}
 }
 
-func TestCursorScanFastPathAndReuse(t *testing.T) {
+func TestCursorScanFastPathAndRowCopy(t *testing.T) {
 	schema, err := ParseSchema("struct<i:bigint,s:string,b:boolean,f:float,d:double,by:tinyint,bin:binary,ts:timestamp,dt:date,dec:decimal(10,2)>")
 	if err != nil {
 		t.Fatal(err)
@@ -145,7 +169,7 @@ func TestCursorScanFastPathAndReuse(t *testing.T) {
 	if !c.Next() {
 		t.Fatalf("row 0 Next() failed: %v", c.Err())
 	}
-	firstRowPtr := &c.Row()[0]
+	row0 := c.Row()
 	if err := c.Scan(&gi, &gs, &gb, &gf, &gd, &gby, &gbin, &gts, &gdt, &gdec); err != nil {
 		t.Fatalf("row 0 Scan failed: %v", err)
 	}
@@ -159,12 +183,16 @@ func TestCursorScanFastPathAndReuse(t *testing.T) {
 		t.Fatal("expected error for nil pointer destination in Scan")
 	}
 
-	// Row 1 (all nulls) must zero all destinations and reuse the Row() slice backing array.
+	// Row 1 (all nulls) must zero all destinations without mutating previously retained Row() slices.
 	if !c.Next() {
 		t.Fatalf("row 1 Next() failed: %v", c.Err())
 	}
-	if &c.Row()[0] != firstRowPtr {
-		t.Fatal("expected Cursor.Row() to reuse backing slice across Next() calls")
+	row1 := c.Row()
+	if &row1[0] == &row0[0] {
+		t.Fatal("expected Cursor.Row() to return an independent copy across Next() calls")
+	}
+	if row0[0] != int64(7) || row0[1] != "hello" {
+		t.Fatalf("retained row0 was mutated by subsequent Next(): %#v", row0)
 	}
 	if err := c.Scan(&gi, &gs, &gb, &gf, &gd, &gby, &gbin, &gts, &gdt, &gdec); err != nil {
 		t.Fatalf("row 1 Scan failed: %v", err)
@@ -175,7 +203,7 @@ func TestCursorScanFastPathAndReuse(t *testing.T) {
 }
 
 func TestStringTreeWriterCharVarcharMaxLength(t *testing.T) {
-	schema, err := ParseSchema("struct<c:char(5),v:varchar(5)>")
+	schema, err := ParseSchema("struct<c:char(5),v:varchar(5),arr:array<char(5)>>")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -185,30 +213,40 @@ func TestStringTreeWriterCharVarcharMaxLength(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 5 Unicode runes (multi-byte UTF-8) must succeed.
-	if err := w.Write("你好世界!", "abcde"); err != nil {
+	// Row 0: 5 Unicode runes (multi-byte UTF-8) must succeed.
+	if err := w.Write("你好世界!", "abcde", []string{"a", "12345"}); err != nil {
 		t.Fatalf("expected 5-rune UTF-8 string to succeed: %v", err)
 	}
-	// 6 runes must be rejected without polluting writer state.
-	if err := w.Write("123456", "ok"); err == nil {
+	// Rejected rows (first col, second col, and nested array element) must not partially mutate streams.
+	if err := w.Write("123456", "ok", []string{"ok"}); err == nil {
 		t.Fatal("expected error for char(5) value exceeding maxLength")
 	}
-	if err := w.Write("ok", "你好世界!!"); err == nil {
+	if err := w.Write("bad1", "你好世界!!", []string{"ok"}); err == nil {
 		t.Fatal("expected error for varchar(5) value exceeding maxLength")
+	}
+	if err := w.Write("bad2", "ok", []string{"ok", "123456"}); err == nil {
+		t.Fatal("expected error for nested array<char(5)> element exceeding maxLength")
 	}
 
 	// WriteBatch must also reject exceeding maxLength upfront (both Strings and StrBytes+StrOffsets).
 	if err := w.WriteBatch(1, []ColumnData{
 		{Strings: []string{"123456"}},
 		{Strings: []string{"ok"}},
+		{Values: []interface{}{[]string{"ok"}}},
 	}); err == nil {
 		t.Fatal("expected WriteBatch error for Strings exceeding char(5)")
 	}
 	if err := w.WriteBatch(1, []ColumnData{
 		{StrBytes: []byte("ok"), StrOffsets: []int32{0, 2}},
 		{StrBytes: []byte("123456"), StrOffsets: []int32{0, 6}},
+		{Values: []interface{}{[]string{"ok"}}},
 	}); err == nil {
 		t.Fatal("expected WriteBatch error for StrBytes exceeding varchar(5)")
+	}
+
+	// Row 1: writing a valid row after rejected rows must align cleanly with zero column drift.
+	if err := w.Write("after", "clean", []string{"x", "y"}); err != nil {
+		t.Fatalf("valid row after rejected rows failed: %v", err)
 	}
 
 	// Direct WriteString must also enforce maxLength.
@@ -229,8 +267,26 @@ func TestStringTreeWriterCharVarcharMaxLength(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r.NumRows() != 1 {
-		t.Fatalf("NumRows = %d, want 1", r.NumRows())
+	if r.NumRows() != 2 {
+		t.Fatalf("NumRows = %d, want 2", r.NumRows())
+	}
+	c := r.Select("c", "v", "arr")
+	if !c.Stripes() {
+		t.Fatalf("Stripes failed: %v", c.Err())
+	}
+	var got [][]interface{}
+	for c.Next() {
+		got = append(got, c.Row())
+	}
+	if err := c.Err(); err != nil {
+		t.Fatalf("Cursor Err: %v", err)
+	}
+	want := [][]interface{}{
+		{"你好世界!", "abcde", []interface{}{"a", "12345"}},
+		{"after", "clean", []interface{}{"x", "y"}},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("rows mismatch after rejected writes:\ngot:  %#v\nwant: %#v", got, want)
 	}
 }
 

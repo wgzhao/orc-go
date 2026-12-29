@@ -149,10 +149,15 @@ func (c *Cursor) row() {
 	}
 }
 
-// Row returns the current row of values. The returned slice is reused on the
-// next call to Next; callers that retain rows across iterations should copy it.
+// Row returns a copy of the current row of values, or nil if no row has been read.
+// For zero-allocation iteration, prefer Scan.
 func (c *Cursor) Row() []interface{} {
-	return c.nextVal
+	if c.nextVal == nil {
+		return nil
+	}
+	out := make([]interface{}, len(c.nextVal))
+	copy(out, c.nextVal)
+	return out
 }
 
 // Scan assigns the values returned by the readers to the destination pointers.

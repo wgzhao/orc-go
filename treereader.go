@@ -88,7 +88,11 @@ type IntegerTreeReader struct {
 
 // Next implements the TreeReader interface.
 func (i *IntegerTreeReader) Next() bool {
+	if i.Err() != nil {
+		return false
+	}
 	if !i.BaseTreeReader.Next() {
+		i.val = 0
 		return false
 	}
 	if !i.BaseTreeReader.IsPresent() {
@@ -96,10 +100,16 @@ func (i *IntegerTreeReader) Next() bool {
 		return true
 	}
 	if !i.IntegerReader.Next() {
+		i.val = 0
 		return false
 	}
-	i.val = i.IntegerReader.Int()
-	return i.IntegerReader.Err() == nil
+	v := i.IntegerReader.Int()
+	if i.IntegerReader.Err() != nil {
+		i.val = 0
+		return false
+	}
+	i.val = v
+	return true
 }
 
 // Int returns the current row's cached int64 value.
@@ -197,7 +207,11 @@ type TimestampTreeReader struct {
 
 // Next implements the TreeReader interface.
 func (t *TimestampTreeReader) Next() bool {
+	if t.Err() != nil {
+		return false
+	}
 	if !t.BaseTreeReader.Next() {
+		t.val = time.Time{}
 		return false
 	}
 	if !t.BaseTreeReader.IsPresent() {
@@ -205,10 +219,12 @@ func (t *TimestampTreeReader) Next() bool {
 		return true
 	}
 	if !t.data.Next() || !t.secondary.Next() {
+		t.val = time.Time{}
 		return false
 	}
 	nanos := t.secondary.Int()
 	if t.secondary.Err() != nil {
+		t.val = time.Time{}
 		return false
 	}
 	zeros := nanos & 0x7
@@ -220,6 +236,7 @@ func (t *TimestampTreeReader) Next() bool {
 	}
 	dataSecs := t.data.Int()
 	if t.data.Err() != nil {
+		t.val = time.Time{}
 		return false
 	}
 	seconds := t.baseTimestamp + dataSecs
@@ -565,6 +582,9 @@ type BooleanTreeReader struct {
 }
 
 func (b *BooleanTreeReader) Next() bool {
+	if b.Err() != nil {
+		return false
+	}
 	if !b.BaseTreeReader.Next() {
 		return false
 	}
@@ -602,7 +622,11 @@ type ByteTreeReader struct {
 }
 
 func (b *ByteTreeReader) Next() bool {
+	if b.Err() != nil {
+		return false
+	}
 	if !b.BaseTreeReader.Next() {
+		b.val = 0
 		return false
 	}
 	if !b.BaseTreeReader.IsPresent() {
@@ -610,10 +634,16 @@ func (b *ByteTreeReader) Next() bool {
 		return true
 	}
 	if !b.RunLengthByteReader.Next() {
+		b.val = 0
 		return false
 	}
-	b.val = b.RunLengthByteReader.Byte()
-	return b.RunLengthByteReader.Err() == nil
+	v := b.RunLengthByteReader.Byte()
+	if b.RunLengthByteReader.Err() != nil {
+		b.val = 0
+		return false
+	}
+	b.val = v
+	return true
 }
 
 func (b *ByteTreeReader) Byte() byte {
@@ -914,6 +944,8 @@ func (r *FloatTreeReader) Next() bool {
 		return false
 	}
 	if !r.BaseTreeReader.Next() {
+		r.valFloat = 0
+		r.valDouble = 0
 		return false
 	}
 	if !r.BaseTreeReader.IsPresent() {
@@ -924,7 +956,11 @@ func (r *FloatTreeReader) Next() bool {
 	if r.bytesPerValue == 4 {
 		bs := r.buf[:4]
 		if _, err := io.ReadFull(r.Reader, bs); err != nil {
+			if err == io.EOF {
+				err = io.ErrUnexpectedEOF
+			}
 			r.err = err
+			r.valFloat = 0
 			return false
 		}
 		r.valFloat = Float(math.Float32frombits(binary.LittleEndian.Uint32(bs)))
@@ -932,7 +968,11 @@ func (r *FloatTreeReader) Next() bool {
 	}
 	bs := r.buf[:8]
 	if _, err := io.ReadFull(r.Reader, bs); err != nil {
+		if err == io.EOF {
+			err = io.ErrUnexpectedEOF
+		}
 		r.err = err
+		r.valDouble = 0
 		return false
 	}
 	r.valDouble = Double(math.Float64frombits(binary.LittleEndian.Uint64(bs)))
@@ -1070,6 +1110,7 @@ func (u *UnionTreeReader) Next() bool {
 		return false
 	}
 	if !u.BaseTreeReader.Next() {
+		u.val = UnionValue{}
 		return false
 	}
 	if !u.BaseTreeReader.IsPresent() {
@@ -1077,14 +1118,17 @@ func (u *UnionTreeReader) Next() bool {
 		return true
 	}
 	if !u.data.Next() {
+		u.val = UnionValue{}
 		return false
 	}
 	i := int(u.data.Byte())
 	if u.data.Err() != nil {
+		u.val = UnionValue{}
 		return false
 	}
 	if i < 0 || i >= len(u.children) {
 		u.err = fmt.Errorf("unexpected tag offset: %v expected < %v", i, len(u.children))
+		u.val = UnionValue{}
 		return false
 	}
 	if !u.children[i].Next() {
@@ -1093,6 +1137,7 @@ func (u *UnionTreeReader) Next() bool {
 		} else {
 			u.err = fmt.Errorf("no value available in union child column: %v", i)
 		}
+		u.val = UnionValue{}
 		return false
 	}
 	u.val = UnionValue{
@@ -1163,6 +1208,7 @@ func (d *DecimalTreeReader) Next() bool {
 		return false
 	}
 	if !d.BaseTreeReader.Next() {
+		d.nextVal = Decimal{}
 		return false
 	}
 	if !d.BaseTreeReader.IsPresent() {
@@ -1170,15 +1216,18 @@ func (d *DecimalTreeReader) Next() bool {
 		return true
 	}
 	if !d.secondary.Next() {
+		d.nextVal = Decimal{}
 		return false
 	}
 	mant, err := decodeBase128Varint(d.data)
 	if err != nil {
 		d.err = err
+		d.nextVal = Decimal{}
 		return false
 	}
 	scale := d.secondary.Int()
 	if d.secondary.Err() != nil {
+		d.nextVal = Decimal{}
 		return false
 	}
 	d.nextVal = NewDecimal(mant, scale)
