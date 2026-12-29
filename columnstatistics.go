@@ -185,6 +185,10 @@ func (i *IntegerStatistics) addSum(delta int64) {
 		return
 	}
 	if i.IntStatistics.Sum == nil {
+		if i.GetNumberOfValues() > 0 {
+			i.sumOverflow = true
+			return
+		}
 		zero := int64(0)
 		i.IntStatistics.Sum = &zero
 	}
@@ -198,6 +202,9 @@ func (i *IntegerStatistics) addSum(delta int64) {
 }
 
 func (i *IntegerStatistics) Merge(other ColumnStatistics) {
+	if i == nil || i.ColumnStatistics == nil || i.IntStatistics == nil {
+		return
+	}
 	is, ok := other.(*IntegerStatistics)
 	if !ok || is == nil || is.ColumnStatistics == nil {
 		return
@@ -207,7 +214,7 @@ func (i *IntegerStatistics) Merge(other ColumnStatistics) {
 			v := *is.IntStatistics.Maximum
 			i.IntStatistics.Maximum = &v
 		}
-		if is.IntStatistics.Minimum != nil && (!i.minSet || *is.IntStatistics.Minimum < *i.IntStatistics.Minimum) {
+		if is.IntStatistics.Minimum != nil && (i.IntStatistics.Minimum == nil || *is.IntStatistics.Minimum < *i.IntStatistics.Minimum) {
 			v := *is.IntStatistics.Minimum
 			i.IntStatistics.Minimum = &v
 			i.minSet = true
@@ -218,6 +225,9 @@ func (i *IntegerStatistics) Merge(other ColumnStatistics) {
 		} else if is.IntStatistics.Sum != nil {
 			i.addSum(*is.IntStatistics.Sum)
 		}
+	} else if is.GetNumberOfValues() > 0 {
+		i.sumOverflow = true
+		i.IntStatistics.Sum = nil
 	}
 	i.BaseStatistics.Merge(is.BaseStatistics)
 }
@@ -227,7 +237,7 @@ func (i *IntegerStatistics) AddInt64(val int64) {
 		valCopy := val
 		i.IntStatistics.Maximum = &valCopy
 	}
-	if !i.minSet || val < *i.IntStatistics.Minimum {
+	if i.IntStatistics.Minimum == nil || val < *i.IntStatistics.Minimum {
 		valCopy := val
 		i.IntStatistics.Minimum = &valCopy
 		i.minSet = true
@@ -266,7 +276,7 @@ func (i *IntegerStatistics) Add(value interface{}) {
 			valCopy := val
 			i.IntStatistics.Maximum = &valCopy
 		}
-		if !i.minSet || val < *i.IntStatistics.Minimum {
+		if i.IntStatistics.Minimum == nil || val < *i.IntStatistics.Minimum {
 			valCopy := val
 			i.IntStatistics.Minimum = &valCopy
 			i.minSet = true
