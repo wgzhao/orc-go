@@ -4,13 +4,14 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
-	"github.com/klauspost/compress/flate"
 	"io"
 	"math"
 	"math/big"
 	"math/rand"
 	"reflect"
 	"testing"
+
+	"github.com/klauspost/compress/flate"
 
 	"github.com/wgzhao/orc-go/proto"
 )

@@ -3,13 +3,14 @@ package orc
 import (
 	"bytes"
 	"fmt"
-	"github.com/klauspost/compress/flate"
 	"io"
 	"math"
 	"math/big"
 	"os"
 	"testing"
 	"time"
+
+	"github.com/klauspost/compress/flate"
 )
 
 func allBytes256() []byte {

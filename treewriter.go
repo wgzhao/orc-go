@@ -89,6 +89,10 @@ func (b *BaseTreeWriter) disableRowIndexStats() {
 	b.currentStatistics = nil
 }
 
+func (b *BaseTreeWriter) hasRowIndexStats() bool {
+	return b.currentStatistics != nil
+}
+
 func (b *BaseTreeWriter) RecordPositions() {
 	if b.currentStatistics == nil {
 		return

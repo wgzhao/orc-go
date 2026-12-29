@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"encoding/json"
 	"fmt"
-	"github.com/klauspost/compress/gzip"
 	"io"
 	"math"
 	"os"
@@ -15,6 +14,8 @@ import (
 	"testing"
 	"time"
 	_ "time/tzdata"
+
+	"github.com/klauspost/compress/gzip"
 )
 
 func TestReadExamples(t *testing.T) {

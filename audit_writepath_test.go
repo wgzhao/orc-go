@@ -42,12 +42,30 @@ func TestMultiStripeStatsIsolatedWithDisabledRowIndexStats(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Verify row-index currentStatistics are disabled when RowIndexStride == 0.
-	if w.footer.GetRowIndexStride() == 0 {
-		if root, ok := w.treeWriter.(*StructTreeWriter); ok && root.currentStatistics != nil {
-			t.Fatal("expected currentStatistics to be nil when RowIndexStride == 0")
-		}
+	// Verify row-index currentStatistics are disabled unconditionally across root and all column writers.
+	if got := w.footer.GetRowIndexStride(); got != 0 {
+		t.Fatalf("RowIndexStride = %d, want 0", got)
 	}
+	root, ok := w.treeWriter.(*StructTreeWriter)
+	if !ok {
+		t.Fatalf("root treeWriter type = %T, want *StructTreeWriter", w.treeWriter)
+	}
+	if root.currentStatistics != nil {
+		t.Fatal("expected root currentStatistics to be nil when RowIndexStride == 0")
+	}
+	if len(w.treeWriters) == 0 {
+		t.Fatal("expected registered treeWriters, got 0")
+	}
+	_ = w.treeWriters.forEach(func(id int, tw TreeWriter) error {
+		inspector, ok := tw.(interface{ hasRowIndexStats() bool })
+		if !ok {
+			t.Fatalf("column %d treeWriter %T does not expose hasRowIndexStats", id, tw)
+		}
+		if inspector.hasRowIndexStats() {
+			t.Fatalf("column %d (%T): expected currentStatistics to be nil when RowIndexStride == 0", id, tw)
+		}
+		return nil
+	})
 
 	// Stripe 0 via Write.
 	if err := w.Write(int64(10), "alpha", true); err != nil {

@@ -14,7 +14,9 @@ func TestWriterConcurrentWrites(t *testing.T) {
 		codec CompressionCodec
 	}{
 		{"None", CompressionNone{}},
+		{"Zlib", CompressionZlib{Level: -1}},
 		{"Snappy", CompressionSnappy{}},
+		{"Lz4", CompressionLz4{}},
 		{"Zstd", CompressionZstd{Concurrency: 4}},
 	}
 	for _, tc := range codecs {
@@ -214,6 +216,50 @@ func TestZstdConcurrentCodecUse(t *testing.T) {
 			}
 			if !bytes.Equal(got, payload.Bytes()) {
 				errCh <- fmt.Errorf("decoded %d bytes, want %d", len(got), payload.Len())
+			}
+		}(g)
+	}
+	wg.Wait()
+	close(errCh)
+	for err := range errCh {
+		t.Fatal(err)
+	}
+}
+
+func TestLz4ConcurrentCodecUse(t *testing.T) {
+	codec := CompressionLz4{}
+	const goroutines = 8
+	const iters = 20
+	errCh := make(chan error, goroutines)
+	var wg sync.WaitGroup
+	for g := 0; g < goroutines; g++ {
+		wg.Add(1)
+		go func(g int) {
+			defer wg.Done()
+			for iter := 0; iter < iters; iter++ {
+				var buf bytes.Buffer
+				enc := codec.Encoder(&buf)
+				var payload bytes.Buffer
+				for i := 0; i < 500; i++ {
+					fmt.Fprintf(&payload, "lz4-g%d-iter%d-row%d;", g, iter, i)
+				}
+				if _, err := enc.Write(payload.Bytes()); err != nil {
+					errCh <- err
+					return
+				}
+				if err := enc.Close(); err != nil {
+					errCh <- err
+					return
+				}
+				got, err := io.ReadAll(codec.Decoder(&buf))
+				if err != nil {
+					errCh <- err
+					return
+				}
+				if !bytes.Equal(got, payload.Bytes()) {
+					errCh <- fmt.Errorf("g=%d iter=%d decoded %d bytes, want %d", g, iter, len(got), payload.Len())
+					return
+				}
 			}
 		}(g)
 	}

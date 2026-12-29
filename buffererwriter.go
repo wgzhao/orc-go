@@ -5,6 +5,11 @@ import (
 	"fmt"
 )
 
+// BufferedWriter buffers stream bytes and compresses them into ORC-framed chunks
+// once the configured block size is reached or on Flush/Close.
+//
+// BufferedWriter is not safe for concurrent use; callers accessing a
+// BufferedWriter directly from multiple goroutines must synchronize externally.
 type BufferedWriter struct {
 	uncompressedBuffer *bytes.Buffer
 	encodedBuffer      *bytes.Buffer
