@@ -2,13 +2,17 @@ package orc
 
 import (
 	"bytes"
+	"compress/flate"
 	"encoding/json"
 	"errors"
 	"io"
 	"math"
 	"math/big"
 	"math/rand"
+	"reflect"
 	"testing"
+
+	"github.com/wgzhao/orc-go/proto"
 )
 
 func TestCompressionZlibMultiChunkOver8MiB(t *testing.T) {
@@ -60,11 +64,63 @@ func TestCompressionZlibMultiChunkOver8MiB(t *testing.T) {
 	}
 }
 
-func TestCustomBlockSizeSyncedToPostScript(t *testing.T) {
-	const customBlockSize = 64 * 1024
-	schema, err := ParseSchema("struct<id:int,val:string>")
+func TestCompressionZlibEncoderCompat(t *testing.T) {
+	// Zero-value encoder must not panic on Write/Flush/Close.
+	var zero CompressionZlibEncoder
+	if err := zero.Flush(); err != nil {
+		t.Fatalf("zero-value Flush() error: %v", err)
+	}
+	if err := zero.Close(); err != nil {
+		t.Fatalf("zero-value Close() error: %v", err)
+	}
+	if _, err := zero.Write([]byte("hello")); err == nil {
+		t.Fatal("expected zero-value Write() to return an error, got nil")
+	}
+
+	// Exported Level field must remain accessible and respected.
+	var encoded bytes.Buffer
+	enc := CompressionZlib{Level: flate.BestSpeed}.Encoder(&encoded)
+	zenc, ok := enc.(*CompressionZlibEncoder)
+	if !ok {
+		t.Fatalf("expected *CompressionZlibEncoder, got %T", enc)
+	}
+	if zenc.Level != flate.BestSpeed {
+		t.Fatalf("Level = %d, want %d", zenc.Level, flate.BestSpeed)
+	}
+	payload := bytes.Repeat([]byte("orc-zlib-compat-"), 1024)
+	if _, err := zenc.Write(payload); err != nil {
+		t.Fatal(err)
+	}
+	if err := zenc.Close(); err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := io.ReadAll(CompressionZlib{}.Decoder(bytes.NewReader(encoded.Bytes())))
 	if err != nil {
 		t.Fatal(err)
+	}
+	if !bytes.Equal(decoded, payload) {
+		t.Fatal("decoded payload mismatch")
+	}
+}
+
+func TestCustomBlockSizeSyncedToPostScript(t *testing.T) {
+	const customBlockSize = 64 * 1024
+	const numRows = 400
+	schema, err := ParseSchema("struct<id:int,val:binary>")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	rng := rand.New(rand.NewSource(42))
+	blobs := make([][]byte, numRows)
+	for i := range blobs {
+		// 512 bytes * 400 rows = 200 KiB of incompressible data (> 3 * customBlockSize),
+		// ensuring BufferedWriter spills multiple chunks at customBlockSize rather than 256 KiB.
+		b := make([]byte, 512)
+		if _, err := rng.Read(b); err != nil {
+			t.Fatal(err)
+		}
+		blobs[i] = b
 	}
 
 	for _, tc := range []struct {
@@ -80,8 +136,8 @@ func TestCustomBlockSizeSyncedToPostScript(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			for i := 0; i < 500; i++ {
-				if err := w.Write(int32(i), "custom-block-size-payload"); err != nil {
+			for i := 0; i < numRows; i++ {
+				if err := w.Write(int32(i), blobs[i]); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -89,25 +145,63 @@ func TestCustomBlockSizeSyncedToPostScript(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			r, err := NewReader(bytes.NewReader(buf.Bytes()))
+			rawFile := buf.Bytes()
+			r, err := NewReader(bytes.NewReader(rawFile))
 			if err != nil {
 				t.Fatal(err)
 			}
 			if got := r.postScript.GetCompressionBlockSize(); got != customBlockSize {
 				t.Fatalf("PostScript.CompressionBlockSize = %d, want %d", got, customBlockSize)
 			}
+
+			// Verify BufferedWriter actually framed the val DATA stream into multiple chunks <= customBlockSize.
+			sf, err := r.StripeFooter(0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			stripe := r.Footer().Stripes[0]
+			offset := stripe.GetOffset()
+			valDataChunks := 0
+			for _, st := range sf.GetStreams() {
+				length := st.GetLength()
+				if st.GetColumn() == 2 && st.GetKind() == proto.Stream_DATA {
+					sr := bytes.NewReader(rawFile[offset : offset+length])
+					for sr.Len() > 0 {
+						chunkLen, _, err := readCompressionHeader(sr)
+						if err != nil {
+							t.Fatalf("chunk header error: %v", err)
+						}
+						if chunkLen > customBlockSize {
+							t.Fatalf("chunk length %d exceeds customBlockSize %d", chunkLen, customBlockSize)
+						}
+						if _, err := io.CopyN(io.Discard, sr, int64(chunkLen)); err != nil {
+							t.Fatalf("chunk payload error: %v", err)
+						}
+						valDataChunks++
+					}
+				}
+				offset += length
+			}
+			if valDataChunks < 3 {
+				t.Fatalf("expected >= 3 chunks of <= %d bytes for ~200 KiB payload, got %d", customBlockSize, valDataChunks)
+			}
+
 			c := r.Select("id", "val")
 			rows := 0
 			for c.Stripes() {
 				for c.Next() {
+					row := c.Row()
+					if !bytes.Equal(row[1].([]byte), blobs[rows]) {
+						t.Fatalf("row %d payload mismatch", rows)
+					}
 					rows++
 				}
 			}
 			if err := c.Err(); err != nil {
 				t.Fatalf("Cursor error: %v", err)
 			}
-			if rows != 500 {
-				t.Fatalf("read %d rows, want 500", rows)
+			if rows != numRows {
+				t.Fatalf("read %d rows, want %d", rows, numRows)
 			}
 		})
 	}
@@ -199,6 +293,12 @@ func TestParseSchemaArrayMapParentAndSyntax(t *testing.T) {
 	if _, err := schema.GetField("a.nested"); err == nil {
 		t.Fatal("expected error for multi-level GetField on array column")
 	}
+	// Reject malformed dotted paths with empty segments.
+	for _, bad := range []string{"a.", ".a", "a..nested"} {
+		if _, err := schema.GetField(bad); err == nil {
+			t.Fatalf("expected error for malformed field path %q", bad)
+		}
+	}
 
 	// ToJSON must produce valid JSON even with quotes, backslashes, and control characters.
 	tricky, err := NewTypeDescription(
@@ -288,6 +388,50 @@ func TestWriterCloseNoEmptyStripeAfterFlush(t *testing.T) {
 		}
 		if r.NumRows() != 0 {
 			t.Fatalf("NumRows = %d, want 0", r.NumRows())
+		}
+		if got, want := len(r.footer.GetStatistics()), len(r.footer.GetTypes()); got != want {
+			t.Fatalf("footer.Statistics len = %d, want %d (matching schema types)", got, want)
+		}
+		for i, cs := range r.footer.GetStatistics() {
+			if cs.GetNumberOfValues() != 0 || cs.GetHasNull() {
+				t.Fatalf("col %d zero-row stats = (num=%d, hasNull=%v), want (0, false)", i, cs.GetNumberOfValues(), cs.GetHasNull())
+			}
+		}
+	})
+
+	t.Run("flush_zero_rows_and_double_flush", func(t *testing.T) {
+		var buf bytes.Buffer
+		w, err := NewWriter(&buf, SetSchema(schema))
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Flush before writing any rows must be a no-op.
+		if err := w.Flush(); err != nil {
+			t.Fatal(err)
+		}
+		if err := w.Write(int32(99)); err != nil {
+			t.Fatal(err)
+		}
+		if err := w.Flush(); err != nil {
+			t.Fatal(err)
+		}
+		// Second consecutive Flush must not write an empty stripe.
+		if err := w.Flush(); err != nil {
+			t.Fatal(err)
+		}
+		if err := w.Close(); err != nil {
+			t.Fatal(err)
+		}
+
+		r, err := NewReader(bytes.NewReader(buf.Bytes()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := len(r.footer.Stripes); got != 1 {
+			t.Fatalf("stripe count = %d, want 1", got)
+		}
+		if r.NumRows() != 1 {
+			t.Fatalf("NumRows = %d, want 1", r.NumRows())
 		}
 	})
 }
@@ -395,6 +539,76 @@ func TestIntegerStatisticsSumOverflow(t *testing.T) {
 		if d.IntStatistics.Sum == nil || *d.IntStatistics.Sum != 42 {
 			t.Fatalf("merging empty stats poisoned Sum: got %v, want 42", d.IntStatistics.Sum)
 		}
+
+		// Merging a stats with nil IntStatistics but NumberOfValues > 0 must invalidate Sum.
+		numVals := uint64(3)
+		hasNull := false
+		missingIntStats := &IntegerStatistics{
+			BaseStatistics: BaseStatistics{
+				ColumnStatistics: &proto.ColumnStatistics{
+					NumberOfValues: &numVals,
+					HasNull:        &hasNull,
+				},
+			},
+		}
+		d.Merge(missingIntStats)
+		if d.IntStatistics.Sum != nil {
+			t.Fatalf("expected Sum to be nil after merging non-empty stats without IntStatistics, got %d", *d.IntStatistics.Sum)
+		}
+
+		// Zero-value receiver must not panic on Merge.
+		(&IntegerStatistics{}).Merge(c)
+	})
+
+	t.Run("deserialized_overflow_no_resurrection", func(t *testing.T) {
+		makeDeserializedOverflow := func() *IntegerStatistics {
+			numVals := uint64(2)
+			hasNull := false
+			minVal := int64(10)
+			maxVal := int64(math.MaxInt64)
+			return &IntegerStatistics{
+				BaseStatistics: BaseStatistics{
+					ColumnStatistics: &proto.ColumnStatistics{
+						NumberOfValues: &numVals,
+						HasNull:        &hasNull,
+						IntStatistics: &proto.IntegerStatistics{
+							Minimum: &minVal,
+							Maximum: &maxVal,
+							Sum:     nil,
+						},
+					},
+				},
+			}
+		}
+
+		s1 := makeDeserializedOverflow()
+		s1.AddInt64(50)
+		if s1.IntStatistics.Sum != nil {
+			t.Fatalf("AddInt64 resurrected Sum on deserialized overflowed stats: got %d", *s1.IntStatistics.Sum)
+		}
+		if s1.IntStatistics.GetMinimum() != 10 {
+			t.Fatalf("AddInt64 overwrote deserialized Minimum: got %d, want 10", s1.IntStatistics.GetMinimum())
+		}
+
+		s2 := makeDeserializedOverflow()
+		normal := NewIntegerStatistics()
+		normal.AddInt64(50)
+		s2.Merge(normal)
+		if s2.IntStatistics.Sum != nil {
+			t.Fatalf("Merge resurrected Sum on deserialized overflowed stats: got %d", *s2.IntStatistics.Sum)
+		}
+		if s2.IntStatistics.GetMinimum() != 10 {
+			t.Fatalf("Merge overwrote deserialized Minimum: got %d, want 10", s2.IntStatistics.GetMinimum())
+		}
+
+		s3 := makeDeserializedOverflow()
+		s3.Add(int64(50))
+		if s3.IntStatistics.Sum != nil {
+			t.Fatalf("Add resurrected Sum on deserialized overflowed stats: got %d", *s3.IntStatistics.Sum)
+		}
+		if s3.IntStatistics.GetMinimum() != 10 {
+			t.Fatalf("Add overwrote deserialized Minimum: got %d, want 10", s3.IntStatistics.GetMinimum())
+		}
 	})
 }
 
@@ -426,23 +640,89 @@ func TestFloatAndIntegerTreeWriterValidation(t *testing.T) {
 	if got := sw.Statistics().Statistics().GetNumberOfValues(); got != 2 {
 		t.Fatalf("NumberOfValues = %d, want 2", got)
 	}
+
+	// Verify multi-column Writer.Write rejects invalid smallint/double upfront without polluting column 0.
+	schema, err := ParseSchema("struct<a:int,b:smallint,c:double>")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	w, err := NewWriter(&buf, SetSchema(schema))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Write(int32(10), int32(40000), float64(1.5)); err == nil {
+		t.Fatal("expected out-of-range smallint error in Writer.Write")
+	}
+	if err := w.Write(int32(11), int16(2), "not-a-double"); err == nil {
+		t.Fatal("expected invalid double type error in Writer.Write")
+	}
+	if err := w.Write(int32(20), int16(7), float64(3.5)); err != nil {
+		t.Fatalf("valid Writer.Write after rejections failed: %v", err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	r, err := NewReader(bytes.NewReader(buf.Bytes()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.NumRows() != 1 {
+		t.Fatalf("NumRows = %d, want 1", r.NumRows())
+	}
+	c := r.Select("a", "b", "c")
+	if !c.Stripes() || !c.Next() {
+		t.Fatalf("expected 1 row, err=%v", c.Err())
+	}
+	row := c.Row()
+	gotDouble := 0.0
+	switch v := row[2].(type) {
+	case float64:
+		gotDouble = v
+	case Double:
+		gotDouble = float64(v)
+	default:
+		t.Fatalf("row[2] type = %T (%v), want float64 or Double", row[2], row[2])
+	}
+	if row[0] != int64(20) || row[1] != int64(7) || gotDouble != 3.5 {
+		t.Fatalf("unexpected row after failed writes: %v, want [20 7 3.5]", row)
+	}
+	if c.Next() {
+		t.Fatal("expected no extra rows")
+	}
+	if err := c.Err(); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestRunLengthIntegerReaderV2DeltaCorruptZeroLength(t *testing.T) {
 	// Header: encoding=3 (Delta, 0b11<<6=0xC0), fb=1 (bit width 2, 0b00001<<1=0x02),
-	// length high bit=0, next byte=0 => l=0. Followed by firstVal=0 (0x00) and deltaBase=2 (0x04).
-	corrupt := []byte{0xC2, 0x00, 0x00, 0x04}
-	r := NewRunLengthIntegerReaderV2(bytes.NewReader(corrupt), true, false)
-	if r.Next() {
-		_ = r.Int()
-	}
-	if !errors.Is(r.Err(), ErrCorrupt) {
-		t.Fatalf("expected ErrCorrupt for fb!=0 and l==0 delta stream, got %v", r.Err())
+	// length high bit=0, next byte=0 => l=0.
+	for _, tc := range []struct {
+		name string
+		data []byte
+	}{
+		{name: "with_trailing_bytes", data: []byte{0xC2, 0x00, 0x00, 0x04}},
+		{name: "truncated_header_only", data: []byte{0xC2, 0x00}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := NewRunLengthIntegerReaderV2(bytes.NewReader(tc.data), true, false)
+			if r.Next() {
+				_ = r.Int()
+			}
+			if !errors.Is(r.Err(), ErrCorrupt) {
+				t.Fatalf("expected ErrCorrupt for fb!=0 and l==0 delta stream, got %v", r.Err())
+			}
+			if r.numLiterals != 0 {
+				t.Fatalf("numLiterals polluted to %d on ErrCorrupt, want 0", r.numLiterals)
+			}
+		})
 	}
 }
 
 func TestWriteBatchRangeAndComplexValidation(t *testing.T) {
-	schema, err := ParseSchema("struct<s:smallint,arr:array<int>>")
+	schema, err := ParseSchema("struct<s:smallint,arr:array<int>,dec:decimal(5,2)>")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -452,10 +732,14 @@ func TestWriteBatchRangeAndComplexValidation(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	validDec := NewDecimal(big.NewInt(12345), 2)
+	invalidDec := NewDecimal(big.NewInt(123456), 2) // 6 digits > precision 5
+
 	// Out-of-range smallint must fail upfront without mutating writer.
 	if err := w.WriteBatch(2, []ColumnData{
 		{Ints: []int64{10, 40000}},
 		{Values: []interface{}{[]int32{1}, []int32{2}}},
+		{Decimals: []Decimal{validDec, validDec}},
 	}); err == nil {
 		t.Fatal("expected out-of-range smallint error in WriteBatch")
 	}
@@ -464,14 +748,25 @@ func TestWriteBatchRangeAndComplexValidation(t *testing.T) {
 	if err := w.WriteBatch(2, []ColumnData{
 		{Ints: []int64{10, 20}},
 		{Values: []interface{}{[]int32{1}, []interface{}{int32(2), "bad"}}},
+		{Decimals: []Decimal{validDec, validDec}},
 	}); err == nil {
 		t.Fatal("expected invalid array element type error in WriteBatch")
 	}
 
-	// Valid batch after both rejections must write cleanly.
+	// Invalid decimal precision must fail upfront without mutating columns 0..1.
+	if err := w.WriteBatch(1, []ColumnData{
+		{Ints: []int64{10}},
+		{Values: []interface{}{[]int32{1}}},
+		{Decimals: []Decimal{invalidDec}},
+	}); err == nil {
+		t.Fatal("expected invalid decimal precision error in WriteBatch")
+	}
+
+	// Valid batch after all rejections must write cleanly and read back aligned values.
 	if err := w.WriteBatch(1, []ColumnData{
 		{Ints: []int64{7}},
 		{Values: []interface{}{[]int32{100, 200}}},
+		{Decimals: []Decimal{validDec}},
 	}); err != nil {
 		t.Fatalf("valid WriteBatch failed: %v", err)
 	}
@@ -485,5 +780,27 @@ func TestWriteBatchRangeAndComplexValidation(t *testing.T) {
 	}
 	if r.NumRows() != 1 {
 		t.Fatalf("NumRows = %d, want 1", r.NumRows())
+	}
+	c := r.Select("s", "arr", "dec")
+	if !c.Stripes() || !c.Next() {
+		t.Fatalf("expected 1 row, err=%v", c.Err())
+	}
+	row := c.Row()
+	if row[0] != int64(7) {
+		t.Fatalf("row[0] = %v (%T), want int64(7)", row[0], row[0])
+	}
+	wantArr := []interface{}{int64(100), int64(200)}
+	if !reflect.DeepEqual(row[1], wantArr) {
+		t.Fatalf("row[1] = %#v, want %#v", row[1], wantArr)
+	}
+	gotDec, ok := row[2].(Decimal)
+	if !ok || gotDec.String() != "123.45" {
+		t.Fatalf("row[2] = %v (%T), want Decimal(123.45)", row[2], row[2])
+	}
+	if c.Next() {
+		t.Fatal("expected no extra rows")
+	}
+	if err := c.Err(); err != nil {
+		t.Fatal(err)
 	}
 }

@@ -141,6 +141,9 @@ func (r *RunLengthIntegerReaderV2) readDeltaValues(firstByte byte) error {
 	}
 	// Set the run-length (this is actual run-length - 1)
 	l |= int(nextByt)
+	if fb != 0 && l == 0 {
+		return ErrCorrupt
+	}
 
 	// read the first value stored as vint
 	var firstVal int64
@@ -186,9 +189,6 @@ func (r *RunLengthIntegerReaderV2) readDeltaValues(firstByte byte) error {
 			}
 		}
 	} else {
-		if l == 0 {
-			return ErrCorrupt
-		}
 		deltaBase, err := readVslong(r)
 		if err != nil {
 			return err

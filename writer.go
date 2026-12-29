@@ -238,6 +238,9 @@ func (w *Writer) Flush() error {
 	if w.closed {
 		return errWriterClosed
 	}
+	if w.stripeRows == 0 {
+		return nil
+	}
 	return w.writeStripe()
 }
 
@@ -316,6 +319,12 @@ func (w *Writer) writePostScript() error {
 func (w *Writer) writeFooter() error {
 	totalRows := w.totalRows
 	w.footer.NumberOfRows = &totalRows
+	if len(w.statistics) == 0 && len(w.treeWriters) > 0 {
+		_ = w.treeWriters.forEach(func(id int, t TreeWriter) error {
+			w.statistics.add(id, t.Statistics())
+			return nil
+		})
+	}
 	w.footer.Statistics = w.statistics.statistics()
 	byt, err := gproto.Marshal(w.footer)
 	if err != nil {

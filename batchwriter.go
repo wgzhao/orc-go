@@ -10,8 +10,8 @@ import (
 
 // ColumnData holds one top-level column's values for a batch passed to Writer.WriteBatch.
 // Populate the slice matching the column's ORC type:
-//   - tinyint: Ints (cast to int8)
-//   - smallint, int, bigint: Ints
+//   - tinyint: Ints (truncated via int8 cast without range checking)
+//   - smallint, int, bigint: Ints (smallint and int are range-checked)
 //   - float, double: Floats (cast to float32 for float)
 //   - boolean: Bools
 //   - string, char, varchar: StrBytes + StrOffsets (len == numRows+1, zero-alloc in DIRECT_V2 mode),
@@ -697,7 +697,11 @@ func writeColumnBatch(tw TreeWriter, numRows int, col *ColumnData) error {
 				}
 				continue
 			}
-			if err := w.Write(col.Decimals[row]); err != nil {
+			d := col.Decimals[row]
+			if err := w.BaseTreeWriter.Write(d); err != nil {
+				return err
+			}
+			if err := w.writeDecimalUnchecked(d); err != nil {
 				return err
 			}
 		}

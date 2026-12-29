@@ -64,35 +64,61 @@ type CompressionZlib struct {
 
 // CompressionZlibEncoder implements an ORC chunked Zlib encoder.
 type CompressionZlibEncoder struct {
-	*blockEncoder
+	Level int
+	enc   *blockEncoder
+}
+
+func (c *CompressionZlibEncoder) Write(p []byte) (int, error) {
+	if c.enc == nil {
+		return 0, errors.New("zlib encoder has no destination writer")
+	}
+	return c.enc.Write(p)
+}
+
+func (c *CompressionZlibEncoder) Flush() error {
+	if c.enc == nil {
+		return nil
+	}
+	return c.enc.Flush()
+}
+
+func (c *CompressionZlibEncoder) Close() error {
+	if c.enc == nil {
+		return nil
+	}
+	return c.enc.Close()
 }
 
 // Encoder implements the CompressionCodec interface.
 func (c CompressionZlib) Encoder(w io.Writer) io.WriteCloser {
-	level := c.Level
 	var compressed bytes.Buffer
-	return &CompressionZlibEncoder{
-		blockEncoder: newBlockEncoder(w, c.BlockSize, func(src []byte) ([]byte, error) {
-			fw, err := getFlateWriter(level)
-			if err != nil {
-				return nil, err
-			}
-			defer func() {
-				if poolAny, ok := flateWriterPools.Load(level); ok {
-					poolAny.(*sync.Pool).Put(fw)
-				}
-			}()
-			compressed.Reset()
-			fw.Reset(&compressed)
-			if _, err := fw.Write(src); err != nil {
-				return nil, err
-			}
-			if err := fw.Close(); err != nil {
-				return nil, err
-			}
-			return compressed.Bytes(), nil
-		}),
+	z := &CompressionZlibEncoder{
+		Level: c.Level,
 	}
+	z.enc = newBlockEncoder(w, c.BlockSize, func(src []byte) ([]byte, error) {
+		level := z.Level
+		fw, err := getFlateWriter(level)
+		if err != nil {
+			return nil, err
+		}
+		defer func() {
+			// Detach from the local compressed buffer before returning to the global pool.
+			fw.Reset(io.Discard)
+			if poolAny, ok := flateWriterPools.Load(level); ok {
+				poolAny.(*sync.Pool).Put(fw)
+			}
+		}()
+		compressed.Reset()
+		fw.Reset(&compressed)
+		if _, err := fw.Write(src); err != nil {
+			return nil, err
+		}
+		if err := fw.Close(); err != nil {
+			return nil, err
+		}
+		return compressed.Bytes(), nil
+	})
+	return z
 }
 
 // Decoder implements the CompressionCodec interface.

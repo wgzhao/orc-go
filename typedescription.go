@@ -667,6 +667,13 @@ func (t *TypeDescription) GetField(fieldName string) (*TypeDescription, error) {
 	if len(fieldNames) == 1 && (root == "" || root == "*") {
 		return t, nil
 	}
+	if len(fieldNames) > 1 {
+		for _, part := range fieldNames {
+			if part == "" {
+				return nil, fmt.Errorf("no field with name: %s", fieldName)
+			}
+		}
+	}
 	if len(t.fieldNames) != len(t.children) {
 		return nil, fmt.Errorf("no field with name: %s", fieldName)
 	}
