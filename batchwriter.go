@@ -156,11 +156,24 @@ func validateColumnBatch(tw TreeWriter, numRows int, col *ColumnData) error {
 				if start < 0 || end < start || end > dataLen {
 					return fmt.Errorf("invalid string offsets [%d:%d] for buffer len %d at row %d", start, end, dataLen, row)
 				}
+				if err := w.validateBytesLength(col.StrBytes[start:end]); err != nil {
+					return fmt.Errorf("row %d: %w", row, err)
+				}
 			}
 			return nil
 		}
 		if len(col.Strings) < numRows {
 			return fmt.Errorf("string column requires either StrOffsets (len >= %d) or Strings (len >= %d)", numRows+1, numRows)
+		}
+		if w.maxLength > 0 {
+			for row := 0; row < numRows; row++ {
+				if isNullAt(col.Valid, row) {
+					continue
+				}
+				if err := w.validateStringLength(col.Strings[row]); err != nil {
+					return fmt.Errorf("row %d: %w", row, err)
+				}
+			}
 		}
 	case *BinaryTreeWriter:
 		if len(col.StrOffsets) >= numRows+1 {
@@ -268,8 +281,12 @@ func validateTreeWriterValue(tw TreeWriter, value interface{}) error {
 			}
 		}
 	case *StringTreeWriter:
-		if _, ok := value.(string); !ok {
+		str, ok := value.(string)
+		if !ok {
 			return fmt.Errorf("expected string value, received: %T", value)
+		}
+		if err := w.validateStringLength(str); err != nil {
+			return err
 		}
 	case *BinaryTreeWriter:
 		if _, ok := value.([]byte); !ok {

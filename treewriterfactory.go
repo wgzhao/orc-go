@@ -52,6 +52,9 @@ func createTreeWriter(codec CompressionCodec, schema *TypeDescription, writers w
 		}
 	case CategoryVarchar, CategoryString, CategoryChar:
 		treeWriter, err = NewStringTreeWriter(category, codec)
+		if err == nil && (category == CategoryChar || category == CategoryVarchar) {
+			treeWriter.(*StringTreeWriter).maxLength = schema.maxLength
+		}
 		if err != nil {
 			return nil, err
 		}
