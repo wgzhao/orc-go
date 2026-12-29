@@ -108,12 +108,16 @@ func NewBaseStatistics() BaseStatistics {
 	}
 }
 
-func (b BaseStatistics) Add(value interface{}) {
-	if value == nil {
+func (b BaseStatistics) recordPresent(present bool) {
+	if !present {
 		*b.HasNull = true
 		return
 	}
 	*b.ColumnStatistics.NumberOfValues = b.GetNumberOfValues() + 1
+}
+
+func (b BaseStatistics) Add(value interface{}) {
+	b.recordPresent(value != nil)
 }
 
 func baseStatisticsOf(other ColumnStatistics) (BaseStatistics, bool) {
@@ -182,6 +186,24 @@ func (i *IntegerStatistics) Merge(other ColumnStatistics) {
 		*i.IntStatistics.Sum += is.IntStatistics.GetSum()
 		i.BaseStatistics.Merge(is.BaseStatistics)
 	}
+}
+
+func (i *IntegerStatistics) AddInt64(val int64) {
+	if i.IntStatistics.Maximum == nil || val > *i.IntStatistics.Maximum {
+		valCopy := val
+		i.IntStatistics.Maximum = &valCopy
+	}
+	if !i.minSet || val < *i.IntStatistics.Minimum {
+		valCopy := val
+		i.IntStatistics.Minimum = &valCopy
+		i.minSet = true
+	}
+	if i.IntStatistics.Sum == nil {
+		zero := int64(0)
+		i.IntStatistics.Sum = &zero
+	}
+	*i.IntStatistics.Sum += val
+	i.recordPresent(true)
 }
 
 func (i *IntegerStatistics) Add(value interface{}) {
@@ -303,6 +325,26 @@ func (s *StringStatistics) Add(value interface{}) {
 	s.BaseStatistics.Add(value)
 }
 
+// AddBytes updates string statistics from a byte slice without allocating
+// unless the value establishes a new minimum or maximum.
+func (s *StringStatistics) AddBytes(val []byte) {
+	if s.StringStatistics.Maximum == nil || string(val) > *s.StringStatistics.Maximum {
+		valCopy := string(val)
+		s.StringStatistics.Maximum = &valCopy
+	}
+	if !s.minSet || string(val) < *s.StringStatistics.Minimum {
+		valCopy := string(val)
+		s.StringStatistics.Minimum = &valCopy
+		s.minSet = true
+	}
+	if s.StringStatistics.Sum == nil {
+		zero := int64(0)
+		s.StringStatistics.Sum = &zero
+	}
+	*s.StringStatistics.Sum += int64(len(val))
+	s.recordPresent(true)
+}
+
 func (s *StringStatistics) Reset() {
 	*s = *NewStringStatistics()
 }
@@ -321,6 +363,16 @@ func NewBucketStatistics() *BucketStatistics {
 	return &BucketStatistics{
 		base,
 	}
+}
+
+func (b *BucketStatistics) AddBool(v bool) {
+	if v {
+		if len(b.BucketStatistics.Count) == 0 {
+			b.BucketStatistics.Count = []uint64{0}
+		}
+		b.BucketStatistics.Count[0]++
+	}
+	b.recordPresent(true)
 }
 
 func (b *BucketStatistics) Add(value interface{}) {
@@ -401,6 +453,27 @@ func timestampStatMillis(val time.Time) (minMs, maxMs int64) {
 		maxMs++
 	}
 	return minMs, maxMs
+}
+
+func (i *TimestampStatistics) AddTime(val time.Time) {
+	minMs, maxMs := timestampStatMillis(val)
+	utc := val.UTC()
+	minUTC, maxUTC := timestampStatMillis(utc)
+	if !i.maxSet || maxMs > i.TimestampStatistics.GetMaximum() {
+		v := maxMs
+		vUTC := maxUTC
+		i.TimestampStatistics.Maximum = &v
+		i.TimestampStatistics.MaximumUtc = &vUTC
+		i.maxSet = true
+	}
+	if !i.minSet || minMs < i.TimestampStatistics.GetMinimum() {
+		v := minMs
+		vUTC := minUTC
+		i.TimestampStatistics.Minimum = &v
+		i.TimestampStatistics.MinimumUtc = &vUTC
+		i.minSet = true
+	}
+	i.recordPresent(true)
 }
 
 func (i *TimestampStatistics) Add(value interface{}) {

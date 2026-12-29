@@ -92,6 +92,37 @@ func (b *BaseTreeWriter) RecordPositions() {
 	b.currentStatistics = NewColumnStatistics(b.category)
 }
 
+// writePresent updates the isPresent stream without boxing the row value into interface{}.
+func (b *BaseTreeWriter) writePresent(isNull bool) error {
+	if !b.hasNull {
+		b.numValues++
+	}
+	if b.present == nil {
+		return nil
+	}
+	if isNull {
+		b.hasNull = true
+		for j := uint64(1); j < b.numValues; j++ {
+			if err := b.present.WriteBool(true); err != nil {
+				return err
+			}
+		}
+		b.numValues = 0
+		return b.present.WriteBool(false)
+	}
+	if b.hasNull {
+		return b.present.WriteBool(true)
+	}
+	return nil
+}
+
+// recordNull updates both statistics and the isPresent stream for a null value.
+func (b *BaseTreeWriter) recordNull() error {
+	b.statistics.Add(nil)
+	b.currentStatistics.Add(nil)
+	return b.writePresent(true)
+}
+
 // Write checks whether i is nil and writes an appropriate true or false value to
 // the underlying isPresent stream.
 func (b *BaseTreeWriter) Write(i interface{}) error {
@@ -566,6 +597,9 @@ const (
 	InitialDictionarySize = 4096
 	// DictionaryEncodingThreshold is the threshold ratio of unique items to the total count of items.
 	DictionaryEncodingThreshold = 0.49
+	// DefaultMaxDictionaryBytes bounds the estimated in-memory footprint of StringTreeWriter
+	// dictionary buffering before switching to streaming DIRECT_V2 encoding.
+	DefaultMaxDictionaryBytes int64 = 32 * 1024 * 1024
 	// directSampleInterval is how often the writer re-evaluates cardinality before
 	// committing to direct encoding to bound buffered memory.
 	directSampleInterval = 1024
@@ -615,15 +649,63 @@ func (s *StringTreeWriter) WriteString(value string) error {
 		return s.writeDirectValue(value)
 	}
 	s.numValues++
-	s.bufferedValues = append(s.bufferedValues, value)
-	s.bufferedBytes += int64(len(value))
-	s.dictionary.add(value)
+	canon := s.dictionary.add(value)
+	s.bufferedValues = append(s.bufferedValues, canon)
+	s.bufferedBytes += int64(len(canon))
 	if s.numValues >= directSampleInterval && s.numValues%directSampleInterval == 0 {
-		if !s.useDictionaryEncoding() {
+		if !s.useDictionaryEncoding() || s.estimatedDictionaryMemory() > DefaultMaxDictionaryBytes {
 			return s.switchToDirect()
 		}
 	}
 	return nil
+}
+
+// WriteBytesValue writes a string column value from a byte slice, updating statistics
+// and the isPresent stream. In streaming direct mode it writes straight to the buffer
+// with zero per-row heap allocations. In dictionary mode it interns the value and
+// never retains a reference to the caller's slice.
+func (s *StringTreeWriter) WriteBytesValue(value []byte) error {
+	if ss, ok := s.statistics.(*StringStatistics); ok {
+		ss.AddBytes(value)
+	} else {
+		s.statistics.Add(string(value))
+	}
+	if ss, ok := s.currentStatistics.(*StringStatistics); ok {
+		ss.AddBytes(value)
+	} else {
+		s.currentStatistics.Add(string(value))
+	}
+	if err := s.writePresent(false); err != nil {
+		return err
+	}
+	if s.streamingDirect {
+		s.numValues++
+		return s.writeDirectBytes(value)
+	}
+	s.numValues++
+	canon := s.dictionary.addBytes(value)
+	s.bufferedValues = append(s.bufferedValues, canon)
+	s.bufferedBytes += int64(len(canon))
+	if s.numValues >= directSampleInterval && s.numValues%directSampleInterval == 0 {
+		if !s.useDictionaryEncoding() || s.estimatedDictionaryMemory() > DefaultMaxDictionaryBytes {
+			return s.switchToDirect()
+		}
+	}
+	return nil
+}
+
+func (s *StringTreeWriter) writeDirectBytes(value []byte) error {
+	if len(value) > 0 {
+		if _, err := s.data.Write(value); err != nil {
+			return err
+		}
+	}
+	return s.lengthsIntWriter.WriteInt(int64(len(value)))
+}
+
+func (s *StringTreeWriter) estimatedDictionaryMemory() int64 {
+	// Estimate raw unique bytes + map entry overhead + bufferedValues slice headers.
+	return s.dictionary.uniqueBytes + int64(s.dictionary.size())*64 + int64(len(s.bufferedValues))*16
 }
 
 func (s *StringTreeWriter) writeDirectValue(value string) error {
@@ -726,7 +808,7 @@ func (s *StringTreeWriter) flushDictionaryValues() error {
 	// Prepare the dictionary.
 	s.dictionary.prepare()
 	err = s.dictionary.forEach(func(value string) error {
-		_, err := s.dictionaryData.Write([]byte(value))
+		_, err := s.dictionaryData.WriteString(value)
 		if err != nil {
 			return err
 		}
@@ -770,7 +852,10 @@ func (s *StringTreeWriter) flushDirectValues() error {
 }
 
 func (s *StringTreeWriter) bufferedSize() int64 {
-	return s.bufferedBytes
+	if s.streamingDirect {
+		return 0
+	}
+	return s.estimatedDictionaryMemory()
 }
 
 // flushBufferedValues iterates through the bufferedValues and writes each of them back to the writer. This is
