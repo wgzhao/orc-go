@@ -98,27 +98,47 @@ func TestFloatTreeReaderTruncatedAndErrorStopsNext(t *testing.T) {
 		t.Fatal("expected subsequent Next() = false after error")
 	}
 
-	// Empty data stream (0 bytes) on a present row must normalize io.EOF to io.ErrUnexpectedEOF.
-	emptyFloat, err := NewFloatTreeReader(4, nil, bytes.NewReader(nil), nil)
+	// Without a PRESENT stream, 0 bytes at row boundary is a clean io.EOF.
+	emptyFloatNoPresent, err := NewFloatTreeReader(4, nil, bytes.NewReader(nil), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if emptyFloat.Next() {
-		t.Fatal("expected Next() = false on empty float stream")
+	if emptyFloatNoPresent.Next() {
+		t.Fatal("expected Next() = false on empty float stream without present")
 	}
-	if emptyFloat.Err() != io.ErrUnexpectedEOF {
-		t.Fatalf("empty float Err() = %v, want %v", emptyFloat.Err(), io.ErrUnexpectedEOF)
+	if emptyFloatNoPresent.Err() != io.EOF {
+		t.Fatalf("empty float (no present) Err() = %v, want %v", emptyFloatNoPresent.Err(), io.EOF)
 	}
 
-	emptyDouble, err := NewFloatTreeReader(8, nil, bytes.NewReader(nil), nil)
+	// With a PRESENT stream asserting a present value, 0 bytes in data stream is io.ErrUnexpectedEOF.
+	var presentBuf bytes.Buffer
+	bw := NewBooleanWriter(&presentBuf)
+	if err := bw.WriteBool(true); err != nil {
+		t.Fatal(err)
+	}
+	if err := bw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	emptyFloatPresent, err := NewFloatTreeReader(4, bytes.NewReader(presentBuf.Bytes()), bytes.NewReader(nil), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if emptyDouble.Next() {
-		t.Fatal("expected Next() = false on empty double stream")
+	if emptyFloatPresent.Next() {
+		t.Fatal("expected Next() = false on empty float stream with present=true")
 	}
-	if emptyDouble.Err() != io.ErrUnexpectedEOF {
-		t.Fatalf("empty double Err() = %v, want %v", emptyDouble.Err(), io.ErrUnexpectedEOF)
+	if emptyFloatPresent.Err() != io.ErrUnexpectedEOF {
+		t.Fatalf("empty float (present=true) Err() = %v, want %v", emptyFloatPresent.Err(), io.ErrUnexpectedEOF)
+	}
+
+	emptyDoublePresent, err := NewFloatTreeReader(8, bytes.NewReader(presentBuf.Bytes()), bytes.NewReader(nil), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if emptyDoublePresent.Next() {
+		t.Fatal("expected Next() = false on empty double stream with present=true")
+	}
+	if emptyDoublePresent.Err() != io.ErrUnexpectedEOF {
+		t.Fatalf("empty double (present=true) Err() = %v, want %v", emptyDoublePresent.Err(), io.ErrUnexpectedEOF)
 	}
 }
 

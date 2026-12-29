@@ -956,7 +956,7 @@ func (r *FloatTreeReader) Next() bool {
 	if r.bytesPerValue == 4 {
 		bs := r.buf[:4]
 		if _, err := io.ReadFull(r.Reader, bs); err != nil {
-			if err == io.EOF {
+			if err == io.EOF && r.BooleanReader != nil {
 				err = io.ErrUnexpectedEOF
 			}
 			r.err = err
@@ -968,7 +968,7 @@ func (r *FloatTreeReader) Next() bool {
 	}
 	bs := r.buf[:8]
 	if _, err := io.ReadFull(r.Reader, bs); err != nil {
-		if err == io.EOF {
+		if err == io.EOF && r.BooleanReader != nil {
 			err = io.ErrUnexpectedEOF
 		}
 		r.err = err
