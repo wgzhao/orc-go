@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"io"
 	"math"
-	"math/big"
 	"reflect"
 	"time"
 	"unicode/utf8"
@@ -1675,10 +1674,8 @@ func (w *DecimalTreeWriter) validateDecimal(d Decimal) error {
 		return fmt.Errorf("decimal scale %d is out of range of 0 .. %d", d.Scale, maxScale)
 	}
 	if w.precision > 0 {
-		var abs big.Int
-		abs.Abs(d.Int)
-		if digits := len(abs.String()); digits > w.precision {
-			return fmt.Errorf("decimal value has %d digits, exceeding precision %d", digits, w.precision)
+		if !decimalFitsPrecision(d.Int, w.precision) {
+			return fmt.Errorf("decimal value exceeds precision %d", w.precision)
 		}
 	}
 	return nil
