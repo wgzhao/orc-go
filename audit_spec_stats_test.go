@@ -452,9 +452,10 @@ func TestDecimalStatisticsNilMantissaAndAllNullExtendedStats(t *testing.T) {
 	if ds.GetNumberOfValues() != 1 || !ds.GetHasNull() {
 		t.Fatalf("after valid decimal: num=%d hasNull=%v", ds.GetNumberOfValues(), ds.GetHasNull())
 	}
-	if ds.DecimalStatistics.GetMinimum() != "12.34" || ds.DecimalStatistics.GetMaximum() != "12.34" || ds.DecimalStatistics.GetSum() != "12.34" {
+	st := ds.Statistics().GetDecimalStatistics()
+	if st.GetMinimum() != "12.34" || st.GetMaximum() != "12.34" || st.GetSum() != "12.34" {
 		t.Fatalf("decimal stats after nil mantissa = (%q,%q,%q), want (12.34,12.34,12.34)",
-			ds.DecimalStatistics.GetMinimum(), ds.DecimalStatistics.GetMaximum(), ds.DecimalStatistics.GetSum())
+			st.GetMinimum(), st.GetMaximum(), st.GetSum())
 	}
 
 	// All-null columns across all extended stat types.

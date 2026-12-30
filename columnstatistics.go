@@ -793,10 +793,15 @@ func (d *DateStatistics) Reset() {
 // DecimalStatistics tracks exact numeric min, max, and sum for decimal columns.
 type DecimalStatistics struct {
 	BaseStatistics
-	minVal      *big.Rat
-	maxVal      *big.Rat
+	minInt      *big.Int
+	minScale    int64
+	minDirty    bool
+	maxInt      *big.Int
+	maxScale    int64
+	maxDirty    bool
 	sumInt      *big.Int
 	sumScale    int64
+	sumDirty    bool
 	sumOverflow bool
 }
 
@@ -818,11 +823,33 @@ func decimalToRat(d Decimal) *big.Rat {
 		return new(big.Rat).SetInt(d.Int)
 	}
 	if d.Scale > 0 {
-		denom := new(big.Int).Exp(bigTen, big.NewInt(d.Scale), nil)
-		return new(big.Rat).SetFrac(d.Int, denom)
+		return new(big.Rat).SetFrac(d.Int, scaleToDenominator(d.Scale))
 	}
-	mul := new(big.Int).Exp(bigTen, big.NewInt(-d.Scale), nil)
+	mul := scaleToDenominator(-d.Scale)
 	return new(big.Rat).SetInt(new(big.Int).Mul(d.Int, mul))
+}
+
+func compareDecimals(aInt *big.Int, aScale int64, bInt *big.Int, bScale int64) int {
+	if aScale == bScale {
+		return aInt.Cmp(bInt)
+	}
+	sa, sb := aInt.Sign(), bInt.Sign()
+	if sa != sb {
+		if sa < sb {
+			return -1
+		}
+		return 1
+	}
+	if sa == 0 {
+		return 0
+	}
+	var scaled big.Int
+	if aScale < bScale {
+		scaled.Mul(aInt, scaleToDenominator(bScale-aScale))
+		return scaled.Cmp(bInt)
+	}
+	scaled.Mul(bInt, scaleToDenominator(aScale-bScale))
+	return aInt.Cmp(&scaled)
 }
 
 func parseDecimalString(s string) (Decimal, bool) {
@@ -856,13 +883,25 @@ func parseDecimalString(s string) (Decimal, bool) {
 	return Decimal{Int: v, Scale: scale}, true
 }
 
-func decimalDigitCount(v *big.Int) int {
-	if v == nil || v.Sign() == 0 {
-		return 1
+func (d *DecimalStatistics) flushStrings() {
+	if d == nil || d.DecimalStatistics == nil {
+		return
 	}
-	var abs big.Int
-	abs.Abs(v)
-	return len(abs.String())
+	if d.minDirty && d.minInt != nil {
+		s := Decimal{Int: d.minInt, Scale: d.minScale}.String()
+		d.DecimalStatistics.Minimum = &s
+		d.minDirty = false
+	}
+	if d.maxDirty && d.maxInt != nil {
+		s := Decimal{Int: d.maxInt, Scale: d.maxScale}.String()
+		d.DecimalStatistics.Maximum = &s
+		d.maxDirty = false
+	}
+	if d.sumDirty && !d.sumOverflow && d.sumInt != nil {
+		s := Decimal{Int: d.sumInt, Scale: d.sumScale}.String()
+		d.DecimalStatistics.Sum = &s
+		d.sumDirty = false
+	}
 }
 
 func (d *DecimalStatistics) addSumDecimal(val Decimal) {
@@ -879,6 +918,7 @@ func (d *DecimalStatistics) addSumDecimal(val Decimal) {
 			if !ok {
 				d.sumOverflow = true
 				d.DecimalStatistics.Sum = nil
+				d.sumDirty = false
 				return
 			}
 			d.sumInt = parsed.Int
@@ -886,46 +926,49 @@ func (d *DecimalStatistics) addSumDecimal(val Decimal) {
 		} else {
 			d.sumInt = new(big.Int).Set(val.Int)
 			d.sumScale = val.Scale
-			if decimalDigitCount(d.sumInt) > maxPrecision {
+			if !decimalFitsPrecision(d.sumInt, maxPrecision) {
 				d.sumOverflow = true
 				d.sumInt = nil
 				d.DecimalStatistics.Sum = nil
+				d.sumDirty = false
 				return
 			}
-			s := Decimal{Int: d.sumInt, Scale: d.sumScale}.String()
-			d.DecimalStatistics.Sum = &s
+			d.sumDirty = true
 			return
 		}
 	}
-	addInt := new(big.Int).Set(val.Int)
-	if val.Scale > d.sumScale {
-		factor := new(big.Int).Exp(bigTen, big.NewInt(val.Scale-d.sumScale), nil)
-		d.sumInt.Mul(d.sumInt, factor)
+	if val.Scale == d.sumScale {
+		d.sumInt.Add(d.sumInt, val.Int)
+	} else if val.Scale > d.sumScale {
+		d.sumInt.Mul(d.sumInt, scaleToDenominator(val.Scale-d.sumScale))
 		d.sumScale = val.Scale
-	} else if d.sumScale > val.Scale {
-		factor := new(big.Int).Exp(bigTen, big.NewInt(d.sumScale-val.Scale), nil)
-		addInt.Mul(addInt, factor)
+		d.sumInt.Add(d.sumInt, val.Int)
+	} else {
+		var addInt big.Int
+		addInt.Mul(val.Int, scaleToDenominator(d.sumScale-val.Scale))
+		d.sumInt.Add(d.sumInt, &addInt)
 	}
-	d.sumInt.Add(d.sumInt, addInt)
-	if decimalDigitCount(d.sumInt) > maxPrecision {
+	if !decimalFitsPrecision(d.sumInt, maxPrecision) {
 		d.sumOverflow = true
 		d.sumInt = nil
 		d.DecimalStatistics.Sum = nil
+		d.sumDirty = false
 		return
 	}
-	s := Decimal{Int: d.sumInt, Scale: d.sumScale}.String()
-	d.DecimalStatistics.Sum = &s
+	d.sumDirty = true
 }
 
 func (d *DecimalStatistics) ensureBoundsLoaded() {
-	if d.minVal == nil && d.DecimalStatistics.Minimum != nil {
+	if d.minInt == nil && d.DecimalStatistics.Minimum != nil {
 		if parsed, ok := parseDecimalString(*d.DecimalStatistics.Minimum); ok {
-			d.minVal = decimalToRat(parsed)
+			d.minInt = parsed.Int
+			d.minScale = parsed.Scale
 		}
 	}
-	if d.maxVal == nil && d.DecimalStatistics.Maximum != nil {
+	if d.maxInt == nil && d.DecimalStatistics.Maximum != nil {
 		if parsed, ok := parseDecimalString(*d.DecimalStatistics.Maximum); ok {
-			d.maxVal = decimalToRat(parsed)
+			d.maxInt = parsed.Int
+			d.maxScale = parsed.Scale
 		}
 	}
 }
@@ -936,16 +979,21 @@ func (d *DecimalStatistics) AddDecimal(val Decimal) {
 		return
 	}
 	d.ensureBoundsLoaded()
-	r := decimalToRat(val)
-	if d.minVal == nil || r.Cmp(d.minVal) < 0 {
-		d.minVal = new(big.Rat).Set(r)
-		s := val.String()
-		d.DecimalStatistics.Minimum = &s
+	if d.minInt == nil || compareDecimals(val.Int, val.Scale, d.minInt, d.minScale) < 0 {
+		if d.minInt == nil {
+			d.minInt = new(big.Int)
+		}
+		d.minInt.Set(val.Int)
+		d.minScale = val.Scale
+		d.minDirty = true
 	}
-	if d.maxVal == nil || r.Cmp(d.maxVal) > 0 {
-		d.maxVal = new(big.Rat).Set(r)
-		s := val.String()
-		d.DecimalStatistics.Maximum = &s
+	if d.maxInt == nil || compareDecimals(val.Int, val.Scale, d.maxInt, d.maxScale) > 0 {
+		if d.maxInt == nil {
+			d.maxInt = new(big.Int)
+		}
+		d.maxInt.Set(val.Int)
+		d.maxScale = val.Scale
+		d.maxDirty = true
 	}
 	d.addSumDecimal(val)
 	d.recordPresent(true)
@@ -977,24 +1025,31 @@ func (d *DecimalStatistics) Merge(other ColumnStatistics) {
 	d.ensureBoundsLoaded()
 	if od.DecimalStatistics != nil {
 		od.ensureBoundsLoaded()
-		if od.minVal != nil && od.DecimalStatistics.Minimum != nil {
-			if d.minVal == nil || od.minVal.Cmp(d.minVal) < 0 {
-				d.minVal = new(big.Rat).Set(od.minVal)
-				s := *od.DecimalStatistics.Minimum
-				d.DecimalStatistics.Minimum = &s
+		if od.minInt != nil {
+			if d.minInt == nil || compareDecimals(od.minInt, od.minScale, d.minInt, d.minScale) < 0 {
+				if d.minInt == nil {
+					d.minInt = new(big.Int)
+				}
+				d.minInt.Set(od.minInt)
+				d.minScale = od.minScale
+				d.minDirty = true
 			}
 		}
-		if od.maxVal != nil && od.DecimalStatistics.Maximum != nil {
-			if d.maxVal == nil || od.maxVal.Cmp(d.maxVal) > 0 {
-				d.maxVal = new(big.Rat).Set(od.maxVal)
-				s := *od.DecimalStatistics.Maximum
-				d.DecimalStatistics.Maximum = &s
+		if od.maxInt != nil {
+			if d.maxInt == nil || compareDecimals(od.maxInt, od.maxScale, d.maxInt, d.maxScale) > 0 {
+				if d.maxInt == nil {
+					d.maxInt = new(big.Int)
+				}
+				d.maxInt.Set(od.maxInt)
+				d.maxScale = od.maxScale
+				d.maxDirty = true
 			}
 		}
-		if od.sumOverflow || (od.DecimalStatistics.Sum == nil && od.GetNumberOfValues() > 0) {
+		if od.sumOverflow || (od.sumInt == nil && od.DecimalStatistics.Sum == nil && od.GetNumberOfValues() > 0) {
 			d.sumOverflow = true
 			d.sumInt = nil
 			d.DecimalStatistics.Sum = nil
+			d.sumDirty = false
 		} else if od.sumInt != nil {
 			d.addSumDecimal(Decimal{Int: od.sumInt, Scale: od.sumScale})
 		} else if od.DecimalStatistics.Sum != nil {
@@ -1004,17 +1059,21 @@ func (d *DecimalStatistics) Merge(other ColumnStatistics) {
 				d.sumOverflow = true
 				d.sumInt = nil
 				d.DecimalStatistics.Sum = nil
+				d.sumDirty = false
 			}
 		}
 	} else if od.GetNumberOfValues() > 0 {
 		d.sumOverflow = true
 		d.sumInt = nil
 		d.DecimalStatistics.Sum = nil
+		d.sumDirty = false
 	}
 	d.BaseStatistics.Merge(od.BaseStatistics)
+	d.flushStrings()
 }
 
 func (d *DecimalStatistics) Statistics() *proto.ColumnStatistics {
+	d.flushStrings()
 	return d.ColumnStatistics
 }
 

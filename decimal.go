@@ -61,15 +61,92 @@ func (d Decimal) MarshalJSON() ([]byte, error) {
 	return []byte(d.String()), nil
 }
 
+var (
+	pow10Int64 = [19]int64{
+		1,
+		10,
+		100,
+		1000,
+		10000,
+		100000,
+		1000000,
+		10000000,
+		100000000,
+		1000000000,
+		10000000000,
+		100000000000,
+		1000000000000,
+		10000000000000,
+		100000000000000,
+		1000000000000000,
+		10000000000000000,
+		100000000000000000,
+		1000000000000000000,
+	}
+	pow10Big [maxPrecision + 1]*big.Int
+	bigOne   = big.NewInt(1)
+)
+
+func init() {
+	ten := big.NewInt(10)
+	pow10Big[0] = big.NewInt(1)
+	for i := 1; i <= maxPrecision; i++ {
+		pow10Big[i] = new(big.Int).Mul(pow10Big[i-1], ten)
+	}
+}
+
 func scaleToDenominator(i int64) *big.Int {
 	if i <= 0 {
-		return big.NewInt(1)
+		return bigOne
+	}
+	if i <= maxPrecision {
+		return pow10Big[i]
 	}
 	return new(big.Int).Exp(big.NewInt(10), big.NewInt(i), nil)
 }
 
+// decimalFitsPrecision checks whether |v| < 10^precision without allocating.
+func decimalFitsPrecision(v *big.Int, precision int) bool {
+	if v == nil || v.Sign() == 0 {
+		return true
+	}
+	if precision <= 0 {
+		return false
+	}
+	if precision < len(pow10Int64) && v.IsInt64() {
+		n := v.Int64()
+		limit := pow10Int64[precision]
+		if n < 0 {
+			return n > -limit
+		}
+		return n < limit
+	}
+	if precision <= maxPrecision {
+		return v.CmpAbs(pow10Big[precision]) < 0
+	}
+	limit := new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(precision)), nil)
+	return v.CmpAbs(limit) < 0
+}
+
 // encodeBase128Varint encodes a signed big.Int as an ORC zigzag Base128 varint.
 func encodeBase128Varint(w io.ByteWriter, v *big.Int) error {
+	if v.IsInt64() {
+		n := v.Int64()
+		var z uint64
+		if n >= 0 {
+			z = uint64(n) << 1
+		} else {
+			// Avoid overflow on math.MinInt64: -n-1 is in [0, math.MaxInt64].
+			z = (uint64(-n-1) << 1) | 1
+		}
+		for z >= 0x80 {
+			if err := w.WriteByte(byte(z&0x7f) | 0x80); err != nil {
+				return err
+			}
+			z >>= 7
+		}
+		return w.WriteByte(byte(z))
+	}
 	z := zigzagEncodeBigInt(v)
 	for {
 		b := byte(z.Uint64() & 0x7f)
@@ -94,7 +171,7 @@ func zigzagEncodeBigInt(i *big.Int) *big.Int {
 	// For negative values, zigzag maps -n to 2*n - 1 without relying on fixed bit-width.
 	z.Neg(i)
 	z.Lsh(&z, 1)
-	return z.Sub(&z, big.NewInt(1))
+	return z.Sub(&z, bigOne)
 }
 
 // decodeBase128Varint decodes an unbounded Base128 varint
