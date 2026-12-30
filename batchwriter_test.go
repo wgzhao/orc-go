@@ -3,6 +3,7 @@ package orc
 import (
 	"bytes"
 	"fmt"
+	"io"
 	"math/big"
 	"testing"
 	"time"
@@ -317,4 +318,69 @@ func BenchmarkWriteRowVsBatch(b *testing.B) {
 		b.StopTimer()
 		_ = w.Close()
 	})
+}
+
+func TestDecimalBatchWriteZeroAllocsAndReuseSafety(t *testing.T) {
+	schema, err := ParseSchema("struct<d:decimal(19,4)>")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const batchRows = 256
+	mant := make([]big.Int, batchRows)
+	decs := make([]Decimal, batchRows)
+	for i := 0; i < batchRows; i++ {
+		mant[i].SetInt64(int64(i*12345 + 1))
+		decs[i] = NewDecimal(&mant[i], 4)
+	}
+	cols := []ColumnData{{Decimals: decs}}
+
+	// Verify zero per-batch allocations when DecimalTreeWriter writes pre-allocated big.Ints.
+	wAlloc, err := NewWriter(io.Discard, SetSchema(schema), SetCompression(CompressionNone{}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := wAlloc.WriteBatch(batchRows, cols); err != nil {
+		t.Fatal(err)
+	}
+	allocs := testing.AllocsPerRun(20, func() {
+		if err := wAlloc.WriteBatch(batchRows, cols); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if allocs != 0 {
+		t.Fatalf("WriteBatch decimal allocs/run = %v, want 0", allocs)
+	}
+	if err := wAlloc.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Verify caller big.Int mutation after WriteBatch does not corrupt statistics or data.
+	var buf bytes.Buffer
+	w, err := NewWriter(&buf, SetSchema(schema), SetCompression(CompressionNone{}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mant[0].SetInt64(10000) // 1.0000
+	mant[1].SetInt64(50000) // 5.0000
+	for i := 2; i < batchRows; i++ {
+		mant[i].SetInt64(20000) // 2.0000
+	}
+	if err := w.WriteBatch(batchRows, cols); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < batchRows; i++ {
+		mant[i].SetInt64(-999999)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	r, err := NewReader(&bytesSizedReaderAt{bytes.NewBuffer(buf.Bytes())})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	ds := r.footer.GetStatistics()[1].GetDecimalStatistics()
+	if ds.GetMinimum() != "1.0000" || ds.GetMaximum() != "5.0000" {
+		t.Fatalf("decimal stats min/max = (%q, %q), want (1.0000, 5.0000)", ds.GetMinimum(), ds.GetMaximum())
+	}
 }

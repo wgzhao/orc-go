@@ -719,6 +719,12 @@ func writeColumnBatch(tw TreeWriter, numRows int, col *ColumnData) error {
 		if len(col.Decimals) < numRows {
 			return fmt.Errorf("Decimals slice length %d < numRows %d", len(col.Decimals), numRows)
 		}
+		stat, isDecStat := w.statistics.(*DecimalStatistics)
+		var curStat *DecimalStatistics
+		var isCurDecStat bool
+		if w.currentStatistics != nil {
+			curStat, isCurDecStat = w.currentStatistics.(*DecimalStatistics)
+		}
 		for row := 0; row < numRows; row++ {
 			if isNullAt(col.Valid, row) {
 				if err := w.recordNull(); err != nil {
@@ -727,7 +733,19 @@ func writeColumnBatch(tw TreeWriter, numRows int, col *ColumnData) error {
 				continue
 			}
 			d := col.Decimals[row]
-			if err := w.BaseTreeWriter.Write(d); err != nil {
+			if isDecStat {
+				stat.AddDecimal(d)
+			} else {
+				w.statistics.Add(d)
+			}
+			if w.currentStatistics != nil {
+				if isCurDecStat {
+					curStat.AddDecimal(d)
+				} else {
+					w.currentStatistics.Add(d)
+				}
+			}
+			if err := w.writePresent(false); err != nil {
 				return err
 			}
 			if err := w.writeDecimalUnchecked(d); err != nil {
