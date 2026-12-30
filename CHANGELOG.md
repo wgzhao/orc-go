@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v0.5.1] - 2026-12-30
+
+### Changed
+
+- Eliminated per-row `big.Rat`, `big.Int.Exp`, and eager string formatting allocations on the `Decimal` write hot path (#21): added precomputed `pow10Int64`/`pow10Big` tables, allocation-free `decimalFitsPrecision` validation, an `int64` fast path in `encodeBase128Varint` (handling `math.MinInt64` safely), and direct `big.Int` min/max/sum tracking in `DecimalStatistics`.
+- Deferred `DecimalStatistics` string formatting to `Statistics()` and `Merge()` (`flushStrings()`); callers should read decimal stats via `Statistics().GetDecimalStatistics()` (or after `Merge()`) rather than reading embedded proto fields immediately after `Add`/`AddDecimal`.
+- Avoided per-row `interface{}` boxing in `DecimalTreeWriter`'s `Writer.WriteBatch` path by calling `DecimalStatistics.AddDecimal` and `writePresent(false)` directly, matching the `TimestampTreeWriter` fast path (#22).
+
 ## [v0.5.0] - 2026-12-29
 
 ### Added
